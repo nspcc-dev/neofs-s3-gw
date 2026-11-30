@@ -406,11 +406,20 @@ func (c *center) getBox(ctx context.Context, addr oid.Address) (*accessbox.Box, 
 }
 
 func (c *center) checkFormData(r *http.Request) (*Box, error) {
-	if err := r.ParseMultipartForm(maxFormSizeMemory); err != nil {
+	var err = r.ParseMultipartForm(maxFormSizeMemory)
+	if err == nil {
+		// Body checks fail at the end, which the parser may not read.
+		_, err = io.Copy(io.Discard, r.Body)
+	}
+
+	if err != nil {
+		if s3Err, ok := errors.AsType[s3errors.Error](err); ok {
+			return nil, s3Err
+		}
 		return nil, s3errors.GetAPIError(s3errors.ErrInvalidArgument)
 	}
 
-	if err := prepareForm(r.MultipartForm); err != nil {
+	if err = prepareForm(r.MultipartForm); err != nil {
 		return nil, fmt.Errorf("couldn't parse form: %w", err)
 	}
 

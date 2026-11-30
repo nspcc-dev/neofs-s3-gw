@@ -2,7 +2,10 @@ package api
 
 import (
 	"bytes"
+	"crypto/md5"
+	"encoding/base64"
 	"errors"
+	"hash"
 	"io"
 	"net/http"
 	"sync/atomic"
@@ -21,12 +24,34 @@ type (
 		expected int64
 		err      error
 	}
+
+	// checksumReader fails the last read if the body does not match a checksum.
+	checksumReader struct {
+		io.ReadCloser
+		checksums []bodyChecksum
+	}
+
+	bodyChecksum struct {
+		hash     hash.Hash
+		expected []byte
+	}
 )
 
 var (
 	// ErrBodyLengthMismatch is returned by request body reads when the body is
 	// truncated or does not match the length set with ExpectBodyLength.
 	ErrBodyLengthMismatch = errors.New("body length mismatch")
+
+	// bodyChecksums are the headers carrying a checksum of the request body, in
+	// the order they are checked.
+	bodyChecksums = []string{
+		ContentMD5,
+		"X-Amz-Checksum-Crc32",
+		"X-Amz-Checksum-Crc32c",
+		"X-Amz-Checksum-Crc64nvme",
+		"X-Amz-Checksum-Sha1",
+		"X-Amz-Checksum-Sha256",
+	}
 )
 
 // countBody wraps request body to account bytes read from it.
@@ -39,6 +64,94 @@ func countBody(h http.Handler) http.Handler {
 
 		metrics.AddInputBytes(in.countBytes.Load())
 	})
+}
+
+// checkBodyMW verifies the body of requests other than PostObject, see
+// checkBody.
+func checkBodyMW(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqInfo := GetReqInfo(r.Context())
+		if reqInfo.API != "PostObject" {
+			if err := checkBody(r, reqInfo); err != nil {
+				WriteErrorResponse(w, reqInfo, err)
+				return
+			}
+		}
+
+		h.ServeHTTP(w, r)
+	})
+}
+
+// checkFormBodyMW verifies the body of PostObject, see checkBody. It goes
+// before authentication, which reads forms.
+func checkFormBodyMW(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqInfo := GetReqInfo(r.Context())
+		if reqInfo.API == "PostObject" {
+			if err := checkBody(r, reqInfo); err != nil {
+				WriteErrorResponse(w, reqInfo, err)
+				return
+			}
+		}
+
+		h.ServeHTTP(w, r)
+	})
+}
+
+// checkBody makes r.Body verify itself against Content-MD5 and
+// x-amz-checksum-* headers. x-amz-checksum-* of CompleteMultipartUpload
+// describe the object.
+func checkBody(r *http.Request, reqInfo *ReqInfo) error {
+	var checksums []bodyChecksum
+
+	for _, name := range bodyChecksums {
+		values := r.Header[name]
+		if len(values) == 0 || (name != ContentMD5 && reqInfo.API == "CompleteMultipartUpload") {
+			continue
+		}
+
+		var (
+			sum         = newBodyHash(name)
+			digest, err = base64.StdEncoding.DecodeString(values[0])
+		)
+
+		if len(values) > 1 || err != nil || len(digest) != sum.Size() {
+			if name == ContentMD5 {
+				return s3errors.GetAPIError(s3errors.ErrInvalidDigest)
+			}
+			return s3errors.GetAPIError(s3errors.ErrInvalidRequest)
+		}
+
+		checksums = append(checksums, bodyChecksum{hash: sum, expected: digest})
+	}
+
+	if len(checksums) > 0 {
+		r.Body = &checksumReader{ReadCloser: r.Body, checksums: checksums}
+	}
+
+	return nil
+}
+
+// newBodyHash returns the hash of a bodyChecksums header.
+func newBodyHash(name string) hash.Hash {
+	if name == ContentMD5 {
+		return md5.New()
+	}
+	return v4.NewChecksumHash(name)
+}
+
+func (c *checksumReader) Read(p []byte) (int, error) {
+	n, err := c.ReadCloser.Read(p)
+
+	for _, sum := range c.checksums {
+		sum.hash.Write(p[:n])
+
+		if errors.Is(err, io.EOF) && !bytes.Equal(sum.hash.Sum(nil), sum.expected) {
+			return n, s3errors.GetAPIError(s3errors.ErrBadDigest)
+		}
+	}
+
+	return n, err
 }
 
 // readWholeBody reads the whole body before h: payload checks fail at the end

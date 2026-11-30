@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash"
 	"hash/crc32"
+	"strings"
 
 	"github.com/minio/crc64nvme"
 )
@@ -56,6 +57,16 @@ func checksumWriter(algo checksumType) hash.Hash {
 	default:
 		return nil
 	}
+}
+
+// NewChecksumHash returns the hash of an x-amz-checksum-* header, nil for other
+// headers.
+func NewChecksumHash(header string) hash.Hash {
+	algo, err := detectChecksumType(strings.ToLower(header))
+	if err != nil {
+		return nil
+	}
+	return checksumWriter(algo)
 }
 
 func detectChecksumType(amzTrailerHeader string) (checksumType, error) {

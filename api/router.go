@@ -276,8 +276,13 @@ func Attach(r *mux.Router, domains []string, m MaxClients, h Handler, center aut
 		appendPreflight(h),
 	)
 
+	r.Use(checkFormBodyMW)
+
 	// Attach user authentication for all S3 routes.
 	AttachUserAuth(r, center, log)
+
+	// Before countBody: ExpectBodyLength needs bodyReader outermost.
+	r.Use(checkBodyMW)
 
 	// Count request bodies after authentication unwrapped them.
 	r.Use(countBody)

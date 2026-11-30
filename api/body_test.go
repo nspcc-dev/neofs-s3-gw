@@ -2,7 +2,11 @@ package api
 
 import (
 	"bytes"
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/minio/crc64nvme"
 	"github.com/nspcc-dev/neofs-s3-gw/api/auth"
 	v4 "github.com/nspcc-dev/neofs-s3-gw/api/auth/signer/v4"
 	"github.com/nspcc-dev/neofs-s3-gw/api/s3errors"
@@ -186,6 +191,28 @@ func (bodyCenter) Authenticate(r *http.Request) (*auth.Box, error) {
 	return nil, auth.ErrNoAuthorizationHeader
 }
 
+// formCenter records whether the body is checked when authentication reads it.
+type formCenter struct{ checked *bool }
+
+func (c formCenter) Authenticate(r *http.Request) (*auth.Box, error) {
+	_, *c.checked = r.Body.(*checksumReader)
+	return nil, auth.ErrNoAuthorizationHeader
+}
+
+func TestRouterChecksFormsBeforeAuthentication(t *testing.T) {
+	var (
+		checked bool
+		router  = NewRouter()
+	)
+	Attach(router, []string{"s3.test"}, NewMaxClientsMiddleware(100, time.Second), new(captureHandler), formCenter{&checked}, zap.NewNop())
+
+	r := httptest.NewRequest(http.MethodPost, "http://s3.test/bucket", strings.NewReader("form"))
+	r.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+	r.Header.Set(ContentMD5, base64.StdEncoding.EncodeToString(make([]byte, md5.Size)))
+	router.ServeHTTP(httptest.NewRecorder(), r)
+	require.True(t, checked)
+}
+
 func TestRouterReadsDocumentBodies(t *testing.T) {
 	var (
 		h      = new(captureHandler)
@@ -217,4 +244,162 @@ func TestRouterReadsDocumentBodies(t *testing.T) {
 			require.Equal(t, http.StatusBadRequest, w.Code)
 		})
 	}
+}
+
+func TestCheckBody(t *testing.T) {
+	const content = "content"
+
+	var (
+		b64     = base64.StdEncoding.EncodeToString
+		md5Sum  = md5.Sum([]byte(content))
+		badMD5  = md5.Sum([]byte("other content"))
+		crc     = crc32.ChecksumIEEE([]byte(content))
+		crcSum  = []byte{byte(crc >> 24), byte(crc >> 16), byte(crc >> 8), byte(crc)}
+		sha     = sha256.Sum256([]byte(content))
+		badSHA  = sha256.Sum256([]byte("other content"))
+		crc64   = crc64nvme.New()
+		crc64ok []byte
+	)
+	crc64.Write([]byte(content))
+	crc64ok = crc64.Sum(nil)
+
+	// serve wraps the handler as the router does.
+	serve := func(api string, headers map[string]string) (int, error) {
+		var (
+			readErr error
+			w       = httptest.NewRecorder()
+			r       = httptest.NewRequest(http.MethodPut, "/bucket/object", strings.NewReader(content))
+		)
+		for k, v := range headers {
+			r.Header.Set(k, v)
+		}
+		r = r.WithContext(SetReqInfo(r.Context(), &ReqInfo{API: api}))
+
+		checkBodyMW(countBody(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			ExpectBodyLength(r, int64(len(content)))
+			_, readErr = io.ReadAll(r.Body)
+		}))).ServeHTTP(w, r)
+
+		return w.Code, readErr
+	}
+
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+		code    int
+		readErr s3errors.ErrorCode
+	}{
+		{name: "none", code: http.StatusOK},
+		{name: "md5", headers: map[string]string{ContentMD5: b64(md5Sum[:])}, code: http.StatusOK},
+		{name: "md5 mismatch", headers: map[string]string{ContentMD5: b64(badMD5[:])}, code: http.StatusOK, readErr: s3errors.ErrBadDigest},
+		{name: "md5 not base64", headers: map[string]string{ContentMD5: "AWS HAHAHA"}, code: http.StatusBadRequest},
+		{name: "md5 empty", headers: map[string]string{ContentMD5: ""}, code: http.StatusBadRequest},
+		{name: "md5 short", headers: map[string]string{ContentMD5: b64([]byte("abracadabra"))}, code: http.StatusBadRequest},
+		{name: "crc32", headers: map[string]string{"x-amz-checksum-crc32": b64(crcSum)}, code: http.StatusOK},
+		{name: "crc32 mismatch", headers: map[string]string{"x-amz-checksum-crc32": b64([]byte{1, 2, 3, 4})}, code: http.StatusOK, readErr: s3errors.ErrBadDigest},
+		{name: "crc64nvme", headers: map[string]string{"x-amz-checksum-crc64nvme": b64(crc64ok)}, code: http.StatusOK},
+		{name: "sha256", headers: map[string]string{"x-amz-checksum-sha256": b64(sha[:])}, code: http.StatusOK},
+		{name: "sha256 mismatch", headers: map[string]string{"x-amz-checksum-sha256": b64(badSHA[:])}, code: http.StatusOK, readErr: s3errors.ErrBadDigest},
+		{name: "sha256 invalid", headers: map[string]string{"x-amz-checksum-sha256": b64(md5Sum[:])}, code: http.StatusBadRequest},
+		{name: "md5 and crc32, one mismatch", headers: map[string]string{ContentMD5: b64(md5Sum[:]), "x-amz-checksum-crc32": b64([]byte{1, 2, 3, 4})}, code: http.StatusOK, readErr: s3errors.ErrBadDigest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, err := serve("PutObject", tc.headers)
+			require.Equal(t, tc.code, code)
+			if tc.readErr != 0 {
+				require.ErrorIs(t, err, s3errors.GetAPIError(tc.readErr))
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+
+	t.Run("header values", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			values []string
+			code   int
+		}{
+			{name: "none", values: []string{}, code: http.StatusOK},
+			{name: "repeated", values: []string{b64(md5Sum[:]), b64(md5Sum[:])}, code: http.StatusBadRequest},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				r := httptest.NewRequest(http.MethodPut, "/bucket/object", strings.NewReader(content))
+				r.Header[ContentMD5] = tc.values
+				r = r.WithContext(SetReqInfo(r.Context(), &ReqInfo{API: "PutObject"}))
+				checkBodyMW(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(w, r)
+				require.Equal(t, tc.code, w.Code)
+			})
+		}
+	})
+
+	t.Run("first invalid header in fixed order", func(t *testing.T) {
+		for range 20 {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodPut, "/bucket/object", strings.NewReader(content))
+			r.Header.Set(ContentMD5, "bad")
+			r.Header.Set("x-amz-checksum-crc32", "bad")
+			r = r.WithContext(SetReqInfo(r.Context(), &ReqInfo{API: "PutObject"}))
+			checkBodyMW(http.NotFoundHandler()).ServeHTTP(w, r)
+			require.Contains(t, w.Body.String(), "InvalidDigest")
+		}
+	})
+
+	t.Run("form", func(t *testing.T) {
+		serve := func(mw func(http.Handler) http.Handler, api string, digest []byte) (bool, error) {
+			var (
+				called  bool
+				readErr error
+				r       = httptest.NewRequest(http.MethodPost, "/bucket", strings.NewReader(content))
+			)
+			r.Header.Set(ContentMD5, b64(digest))
+			r = r.WithContext(SetReqInfo(r.Context(), &ReqInfo{API: api}))
+
+			mw(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				called = true
+				_, readErr = io.ReadAll(r.Body)
+			})).ServeHTTP(httptest.NewRecorder(), r)
+
+			return called, readErr
+		}
+
+		called, err := serve(checkFormBodyMW, "PostObject", md5Sum[:])
+		require.True(t, called)
+		require.NoError(t, err)
+
+		_, err = serve(checkFormBodyMW, "PostObject", badMD5[:])
+		require.ErrorIs(t, err, s3errors.GetAPIError(s3errors.ErrBadDigest))
+
+		// Each one leaves the other's requests alone.
+		called, err = serve(checkBodyMW, "PostObject", badMD5[:])
+		require.True(t, called)
+		require.NoError(t, err)
+
+		called, err = serve(checkFormBodyMW, "PutObject", badMD5[:])
+		require.True(t, called)
+		require.NoError(t, err)
+	})
+
+	t.Run("length is still enforced", func(t *testing.T) {
+		var readErr error
+
+		r := httptest.NewRequest(http.MethodPut, "/bucket/object", strings.NewReader(content))
+		r.Header.Set(ContentMD5, b64(md5Sum[:]))
+		checkBodyMW(countBody(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			ExpectBodyLength(r, int64(len(content))+1)
+			_, readErr = io.ReadAll(r.Body)
+		}))).ServeHTTP(httptest.NewRecorder(), r)
+		require.ErrorIs(t, readErr, ErrBodyLengthMismatch)
+	})
+
+	t.Run("object checksum of CompleteMultipartUpload", func(t *testing.T) {
+		code, err := serve("CompleteMultipartUpload", map[string]string{"x-amz-checksum-sha256": b64(badSHA[:])})
+		require.Equal(t, http.StatusOK, code)
+		require.NoError(t, err)
+
+		code, err = serve("CompleteMultipartUpload", map[string]string{ContentMD5: b64(badMD5[:])})
+		require.Equal(t, http.StatusOK, code)
+		require.ErrorIs(t, err, s3errors.GetAPIError(s3errors.ErrBadDigest))
+	})
 }

@@ -296,6 +296,37 @@ func TestCheckFormDataMalformedDate(t *testing.T) {
 	require.Zero(t, cli.calls)
 }
 
+// failAtEOF returns err instead of io.EOF.
+type failAtEOF struct {
+	io.Reader
+	err error
+}
+
+func (f failAtEOF) Read(p []byte) (int, error) {
+	n, err := f.Reader.Read(p)
+	if errors.Is(err, io.EOF) {
+		err = f.err
+	}
+	return n, err
+}
+
+func TestCheckFormDataReadsWholeBody(t *testing.T) {
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	require.NoError(t, form.WriteField("key", "foo.txt"))
+	require.NoError(t, form.Close())
+	body.WriteString("epilogue the parser does not read")
+
+	var digestErr = s3errors.GetAPIError(s3errors.ErrBadDigest)
+
+	r, err := http.NewRequest(http.MethodPost, "/bucket", io.NopCloser(failAtEOF{&body, digestErr}))
+	require.NoError(t, err)
+	r.Header.Set(ContentTypeHdr, form.FormDataContentType())
+
+	_, err = new(center).checkFormData(r)
+	require.ErrorIs(t, err, digestErr)
+}
+
 // TestAwsEncodedChunkReaderSignedTrailer checks the example from
 // https://docs.aws.amazon.com/AmazonS3/latest/API/sigv4-streaming-trailers.html
 func TestAwsEncodedChunkReaderSignedTrailer(t *testing.T) {
