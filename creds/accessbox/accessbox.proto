@@ -26,3 +26,16 @@ message TokensV2 {
     bytes accessKey = 1 [json_name = "accessKey"];
     bytes sessionTokenV2 = 2 [json_name = "sessionTokenV2"];
 }
+
+// S3ContractEntry is one S3 Gateway entry stored in an Access Box contract
+// record. gateTokens is the serialized TokensV2 payload used by an AccessBox
+// Gate. It deliberately keeps the existing signed session token representation
+// unchanged while adding contract-entry-specific data around it.
+message S3ContractEntry {
+    uint32 version = 1 [json_name = "version"];
+    bytes gateTokens = 2 [json_name = "gateTokens"];
+    // Namespace is used by S3 Gateway for bucket-name isolation. It is the
+    // contract-entry equivalent of the namespace attribute on legacy
+    // access-box objects.
+    string namespace = 3 [json_name = "namespace"];
+}
