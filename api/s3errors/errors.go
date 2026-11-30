@@ -138,6 +138,7 @@ const (
 
 	// SSE-S3 related API errors.
 	ErrInvalidEncryptionMethod
+	ErrUnsupportedEncryption
 
 	// Server-Side-Encryption (with Customer provided key) related API errors.
 	ErrInsecureSSECustomerRequest
@@ -1008,6 +1009,12 @@ var errorCodes = errorCodeMap{
 		Code:           "InvalidRequest",
 		Description:    "The encryption method specified is not supported",
 		HTTPStatusCode: http.StatusBadRequest,
+	},
+	ErrUnsupportedEncryption: {
+		ErrCode:        ErrUnsupportedEncryption,
+		Code:           "UnsupportedEncryption",
+		Description:    "Requested server-side encryption is not supported by NeoFS S3 Gateway.",
+		HTTPStatusCode: http.StatusUnprocessableEntity,
 	},
 	ErrInsecureSSECustomerRequest: {
 		ErrCode:        ErrInsecureSSECustomerRequest,

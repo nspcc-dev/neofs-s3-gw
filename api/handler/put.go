@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -44,6 +45,23 @@ type (
 		hash     hash.Hash
 		expected []byte
 	}
+)
+
+var (
+	unsupportedSSEHeaders = []string{
+		api.AmzServerSideEncryption,
+		api.AmzServerSideEncryptionAwsKmsKeyID,
+		api.AmzServerSideEncryptionContext,
+		api.AmzServerSideEncryptionBucketKeyEnabled,
+	}
+
+	// unsupportedPostSSEHeaders additionally has the SSE-C headers, PostObject
+	// doesn't support any encryption.
+	unsupportedPostSSEHeaders = slices.Concat(unsupportedSSEHeaders, []string{
+		api.AmzServerSideEncryptionCustomerAlgorithm,
+		api.AmzServerSideEncryptionCustomerKey,
+		api.AmzServerSideEncryptionCustomerKeyMD5,
+	})
 )
 
 func (p *postPolicy) CheckContentLength(size int64) bool {
@@ -311,6 +329,11 @@ func (h *handler) putObjectAttempt(w http.ResponseWriter, r *http.Request, attem
 	}
 	copyStandardHeaders(metadata, r.Header)
 
+	if err = checkUnsupportedSSEHeaders(r.Header); err != nil {
+		h.logAndSendError(w, "unsupported sse headers", reqInfo, err)
+		return nil, nil, false
+	}
+
 	encryptionParams, err := formEncryptionParams(r)
 	if err != nil {
 		h.logAndSendError(w, "invalid sse headers", reqInfo, err)
@@ -495,6 +518,43 @@ func (m *md5Reader) WriteTo(w io.Writer) (int64, error) {
 	return n, nil
 }
 
+// requestsUnsupportedSSE tells whether any of the values of the named SSE
+// header asks for SSE-S3 or SSE-KMS encryption.
+func requestsUnsupportedSSE(name string, values []string) bool {
+	var fn = func(value string) bool {
+		if name == api.AmzServerSideEncryptionBucketKeyEnabled && strings.EqualFold(value, "false") {
+			return false
+		}
+
+		return value != ""
+	}
+
+	return slices.ContainsFunc(values, fn)
+}
+
+func checkUnsupportedSSEHeaders(header http.Header) error {
+	for _, name := range unsupportedSSEHeaders {
+		if requestsUnsupportedSSE(name, header.Values(name)) {
+			return fmt.Errorf("%s: %w", name, s3errors.GetAPIError(s3errors.ErrUnsupportedEncryption))
+		}
+	}
+
+	return nil
+}
+
+// checkUnsupportedPostSSE returns an error if the form fields or the headers
+// of the POST request ask for any server-side encryption.
+func checkUnsupportedPostSSE(r *http.Request) error {
+	for _, name := range unsupportedPostSSEHeaders {
+		if requestsUnsupportedSSE(name, r.MultipartForm.Value[strings.ToLower(name)]) ||
+			requestsUnsupportedSSE(name, r.Header.Values(name)) {
+			return fmt.Errorf("%s: %w", name, s3errors.GetAPIError(s3errors.ErrUnsupportedEncryption))
+		}
+	}
+
+	return nil
+}
+
 func formEncryptionParams(r *http.Request) (enc encryption.Params, err error) {
 	sseCustomerAlgorithm := r.Header.Get(api.AmzServerSideEncryptionCustomerAlgorithm)
 	sseCustomerKey := r.Header.Get(api.AmzServerSideEncryptionCustomerKey)
@@ -549,6 +609,11 @@ func (h *handler) PostObject(w http.ResponseWriter, r *http.Request) {
 	policy, err := checkPostPolicy(r, reqInfo, metadata)
 	if err != nil {
 		h.logAndSendError(w, "failed check policy", reqInfo, err)
+		return
+	}
+
+	if err = checkUnsupportedPostSSE(r); err != nil {
+		h.logAndSendError(w, "unsupported sse parameters", reqInfo, err)
 		return
 	}
 

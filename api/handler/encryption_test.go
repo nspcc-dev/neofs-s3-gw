@@ -6,7 +6,10 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
+	"maps"
+	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/nspcc-dev/neofs-s3-gw/api"
 	"github.com/nspcc-dev/neofs-s3-gw/api/layer"
+	"github.com/nspcc-dev/neofs-s3-gw/api/s3errors"
 	"github.com/stretchr/testify/require"
 )
 
@@ -296,4 +300,156 @@ func setHeaders(r *http.Request, header map[string]string) {
 	for key, val := range header {
 		r.Header.Set(key, val)
 	}
+}
+
+func TestUnsupportedSSE(t *testing.T) {
+	hc := prepareHandlerContext(t)
+
+	bktName, objName := "bucket-unsupported-sse", "object"
+	bktInfo := createTestBucket(hc, bktName)
+	putObjectContent(hc, bktName, "source", "content")
+	upload := createMultipartUpload(hc, bktName, "multipart", nil)
+
+	partQuery := make(url.Values)
+	partQuery.Set(uploadIDQuery, upload.UploadID)
+	partQuery.Set(partNumberQuery, "1")
+
+	postRequest := func(form map[string][]string) (*httptest.ResponseRecorder, *http.Request) {
+		form["key"] = []string{objName}
+		form["file"] = []string{"content"}
+
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, defaultURL, nil)
+		r.MultipartForm = &multipart.Form{Value: form}
+		reqInfo := api.NewReqInfo(w, r, api.ObjectRequest{Bucket: bktName, Object: objName})
+
+		return w, r.WithContext(api.SetReqInfo(hc.Context(), reqInfo))
+	}
+
+	unsupported := s3errors.GetAPIError(s3errors.ErrUnsupportedEncryption)
+	assertNotStored := func(t *testing.T) {
+		_, err := hc.Layer().GetObjectInfo(hc.Context(), &layer.HeadObjectParams{BktInfo: bktInfo, Object: objName})
+		require.ErrorIs(t, err, s3errors.GetAPIError(s3errors.ErrNoSuchKey))
+	}
+
+	for _, tc := range []struct {
+		name    string
+		headers http.Header
+	}{
+		{name: "sse-s3", headers: http.Header{api.AmzServerSideEncryption: {"AES256"}}},
+		{name: "sse-kms", headers: http.Header{
+			api.AmzServerSideEncryption:            {"aws:kms"},
+			api.AmzServerSideEncryptionAwsKmsKeyID: {"alias/key"},
+		}},
+		{name: "kms key only", headers: http.Header{api.AmzServerSideEncryptionAwsKmsKeyID: {"alias/key"}}},
+		{name: "context only", headers: http.Header{api.AmzServerSideEncryptionContext: {"e30="}}},
+		{name: "bucket key only", headers: http.Header{api.AmzServerSideEncryptionBucketKeyEnabled: {"true"}}},
+		{name: "empty first value", headers: http.Header{api.AmzServerSideEncryption: {"", "AES256"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Run("put", func(t *testing.T) {
+				w, r := prepareTestPayloadRequest(hc, bktName, objName, bytes.NewReader([]byte("content")))
+				maps.Copy(r.Header, tc.headers)
+				hc.Handler().PutObjectHandler(w, r)
+				assertS3Error(t, w, unsupported)
+				assertNotStored(t)
+			})
+
+			t.Run("copy", func(t *testing.T) {
+				w, r := prepareTestRequest(hc, bktName, objName, nil)
+				r.Header.Set(api.AmzCopySource, bktName+"/source")
+				maps.Copy(r.Header, tc.headers)
+				hc.Handler().CopyObjectHandler(w, r)
+				assertS3Error(t, w, unsupported)
+				assertNotStored(t)
+			})
+
+			t.Run("create multipart upload", func(t *testing.T) {
+				w, r := prepareTestRequest(hc, bktName, objName, nil)
+				maps.Copy(r.Header, tc.headers)
+				hc.Handler().CreateMultipartUploadHandler(w, r)
+				assertS3Error(t, w, unsupported)
+
+				uploads, err := hc.Layer().ListMultipartUploads(hc.Context(), &layer.ListMultipartUploadsParams{
+					Bkt:        bktInfo,
+					MaxUploads: 10,
+					Prefix:     objName,
+				})
+				require.NoError(t, err)
+				require.Empty(t, uploads.Uploads)
+			})
+
+			t.Run("upload part", func(t *testing.T) {
+				w, r := prepareTestRequestWithQuery(hc, bktName, "multipart", partQuery, []byte("content"))
+				maps.Copy(r.Header, tc.headers)
+				hc.Handler().UploadPartHandler(w, r)
+				assertS3Error(t, w, unsupported)
+			})
+
+			t.Run("upload part copy", func(t *testing.T) {
+				w, r := prepareTestRequestWithQuery(hc, bktName, "multipart", partQuery, nil)
+				r.Header.Set(api.AmzCopySource, bktName+"/source")
+				maps.Copy(r.Header, tc.headers)
+				hc.Handler().UploadPartCopy(w, r)
+				assertS3Error(t, w, unsupported)
+			})
+
+			t.Run("post form", func(t *testing.T) {
+				form := make(map[string][]string)
+				for key, values := range tc.headers {
+					form[strings.ToLower(key)] = values
+				}
+
+				w, r := postRequest(form)
+				hc.Handler().PostObject(w, r)
+				assertS3Error(t, w, unsupported)
+				assertNotStored(t)
+			})
+
+			t.Run("post headers", func(t *testing.T) {
+				w, r := postRequest(make(map[string][]string))
+				maps.Copy(r.Header, tc.headers)
+				hc.Handler().PostObject(w, r)
+				assertS3Error(t, w, unsupported)
+				assertNotStored(t)
+			})
+		})
+	}
+
+	t.Run("post sse-c", func(t *testing.T) {
+		ssec := http.Header{
+			api.AmzServerSideEncryptionCustomerAlgorithm: {layer.AESEncryptionAlgorithm},
+			api.AmzServerSideEncryptionCustomerKey:       {aes256Key},
+			api.AmzServerSideEncryptionCustomerKeyMD5:    {aes256KeyMD5},
+		}
+
+		t.Run("form", func(t *testing.T) {
+			form := make(map[string][]string)
+			for key, values := range ssec {
+				form[strings.ToLower(key)] = values
+			}
+
+			w, r := postRequest(form)
+			hc.Handler().PostObject(w, r)
+			assertS3Error(t, w, unsupported)
+			assertNotStored(t)
+		})
+
+		t.Run("headers", func(t *testing.T) {
+			w, r := postRequest(make(map[string][]string))
+			for key, values := range ssec {
+				r.Header[http.CanonicalHeaderKey(key)] = values
+			}
+			hc.Handler().PostObject(w, r)
+			assertS3Error(t, w, unsupported)
+			assertNotStored(t)
+		})
+	})
+
+	t.Run("bucket key disabled", func(t *testing.T) {
+		w, r := prepareTestPayloadRequest(hc, bktName, objName, bytes.NewReader([]byte("content")))
+		r.Header.Set(api.AmzServerSideEncryptionBucketKeyEnabled, "false")
+		hc.Handler().PutObjectHandler(w, r)
+		assertStatus(t, w, http.StatusOK)
+	})
 }

@@ -10,6 +10,8 @@ This document outlines major changes between releases.
 ### Changed
 - Presigned URLs dated up to 15 minutes ahead of the gateway clock are accepted (#1409)
 - Bucket policy `Allow` for `s3:*` or `*` grants all operations instead of being ignored (#1413)
+- SSE-S3 and SSE-KMS requests are answered with 422 instead of storing the object unencrypted (#1431)
+- `PostObject` requests asking for SSE-C are answered with 422 instead of storing the object unencrypted (#1431)
 
 ### Fixed
 - `DeleteObjectTagging` not removing tags set by `PutObject` (#1429)
