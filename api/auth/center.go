@@ -460,7 +460,7 @@ func (c *center) checkFormData(r *http.Request) (*Box, error) {
 	service, region := submatches["service"], submatches["region"]
 
 	signature := signStr(secret, service, region, signatureDateTime, policy)
-	if signature != MultipartFormValue(r, "x-amz-signature") {
+	if !hmac.Equal([]byte(signature), []byte(MultipartFormValue(r, "x-amz-signature"))) {
 		return nil, s3errors.GetAPIError(s3errors.ErrSignatureDoesNotMatch)
 	}
 
@@ -508,7 +508,7 @@ func (c *center) checkSign(authHeader *authHeader, box *accessbox.Box, request *
 		}
 	}
 
-	if authHeader.SignatureV4 != signHeaders(box.Gate.AccessKey, authHeader, request, signatureDateTime) {
+	if !hmac.Equal([]byte(authHeader.SignatureV4), []byte(signHeaders(box.Gate.AccessKey, authHeader, request, signatureDateTime))) {
 		return s3errors.GetAPIError(s3errors.ErrSignatureDoesNotMatch)
 	}
 
