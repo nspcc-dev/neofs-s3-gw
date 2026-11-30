@@ -1,12 +1,14 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -62,6 +64,14 @@ type (
 		IsPresigned  bool
 		Expiration   time.Duration
 		PayloadHash  string
+	}
+
+	// payloadHashReader fails the last read if the body does not match the
+	// payload hash.
+	payloadHashReader struct {
+		io.ReadCloser
+		hash     hash.Hash
+		expected []byte
 	}
 )
 
@@ -311,7 +321,9 @@ func (c *center) Authenticate(r *http.Request) (*Box, error) {
 		return nil, err
 	}
 
-	amzContent := r.Header.Get(AmzContentSha256)
+	// Not the header: checkSign sets the empty body hash if it is missing,
+	// presigned URLs default to UNSIGNED-PAYLOAD.
+	amzContent := authHdr.PayloadHash
 
 	switch amzContent {
 	case ContentEncodingChunked, ContentEncodingChunkedTrailer:
@@ -340,6 +352,13 @@ func (c *center) Authenticate(r *http.Request) (*Box, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", err, s3errors.GetAPIError(s3errors.ErrUnsupportedTrailer))
 		}
+	case UnsignedPayload:
+	default:
+		expected, err := hex.DecodeString(amzContent)
+		if err != nil || len(expected) != sha256.Size {
+			return nil, s3errors.GetAPIError(s3errors.ErrContentSHA256Mismatch)
+		}
+		r.Body = &payloadHashReader{ReadCloser: r.Body, hash: sha256.New(), expected: expected}
 	}
 
 	result := &Box{AccessBox: box}
@@ -639,4 +658,15 @@ func prepareForm(form *multipart.Form) error {
 	}
 
 	return nil
+}
+
+func (p *payloadHashReader) Read(b []byte) (int, error) {
+	n, err := p.ReadCloser.Read(b)
+	p.hash.Write(b[:n])
+
+	if errors.Is(err, io.EOF) && !bytes.Equal(p.hash.Sum(nil), p.expected) {
+		return n, s3errors.GetAPIError(s3errors.ErrContentSHA256Mismatch)
+	}
+
+	return n, err
 }

@@ -1718,3 +1718,79 @@ func TestAuthenticateTrailerDeclaration(t *testing.T) {
 		})
 	}
 }
+
+func TestAuthenticatePayloadHash(t *testing.T) {
+	const secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+
+	var (
+		accessKeyID = strings.ReplaceAll(oidtest.Address().String(), "/", "0")
+		c           = &center{cli: &boxStub{box: &accessbox.Box{Gate: &accessbox.GateData{AccessKey: secret}}}}
+		signTime    = time.Now().UTC()
+		date        = signTime.Format(timeFormatISO8601)
+		scope       = signTime.Format("20060102") + "/us-east-1/s3/aws4_request"
+		bodySum     = sha256.Sum256([]byte("payload"))
+		bodyHash    = hex.EncodeToString(bodySum[:])
+		mismatch    = s3errors.GetAPIError(s3errors.ErrContentSHA256Mismatch)
+	)
+
+	// header is x-amz-content-sha256, empty to omit it.
+	newRequest := func(body, header string) *http.Request {
+		headers, signedHeaders, signedHash := "host:bucket.s3.example.com\n", "host", emptyStringSHA256
+		if header != "" {
+			headers += "x-amz-content-sha256:" + header + "\n"
+			signedHeaders += ";x-amz-content-sha256"
+			signedHash = header
+		}
+		headers += "x-amz-date:" + date + "\n"
+		signedHeaders += ";x-amz-date"
+		canonical := "PUT\n/object\n\n" + headers + "\n" + signedHeaders + "\n" + signedHash
+		sum := sha256.Sum256([]byte(canonical))
+		signature := signStr(secret, "s3", "us-east-1", signTime, "AWS4-HMAC-SHA256\n"+date+"\n"+scope+"\n"+hex.EncodeToString(sum[:]))
+
+		r := httptest.NewRequest(http.MethodPut, "http://bucket.s3.example.com/object", strings.NewReader(body))
+		r.Header.Set(AmzDate, date)
+		if header != "" {
+			r.Header.Set(AmzContentSha256, header)
+		}
+		r.Header.Set(AuthorizationHdr, "AWS4-HMAC-SHA256 Credential="+accessKeyID+"/"+scope+
+			", SignedHeaders="+signedHeaders+", Signature="+signature)
+		return r
+	}
+
+	for _, tc := range []struct {
+		name    string
+		body    string
+		header  string
+		readErr error
+	}{
+		{name: "matching body", body: "payload", header: bodyHash},
+		{name: "matching body, upper case hash", body: "payload", header: strings.ToUpper(bodyHash)},
+		{name: "other body", body: "tampered", header: bodyHash, readErr: mismatch},
+		{name: "longer body", body: "payload and more", header: bodyHash, readErr: mismatch},
+		{name: "unsigned payload", body: "anything", header: UnsignedPayload},
+		{name: "no header, empty body"},
+		{name: "no header, non-empty body", body: "payload", readErr: mismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRequest(tc.body, tc.header)
+
+			_, err := c.Authenticate(r)
+			require.NoError(t, err)
+
+			data, err := io.ReadAll(r.Body)
+			if tc.readErr != nil {
+				require.ErrorIs(t, err, tc.readErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.body, string(data))
+		})
+	}
+
+	t.Run("invalid hash", func(t *testing.T) {
+		for _, header := range []string{"payload", bodyHash[:62], bodyHash + "00"} {
+			_, err := c.Authenticate(newRequest("payload", header))
+			require.ErrorIs(t, err, mismatch, header)
+		}
+	})
+}

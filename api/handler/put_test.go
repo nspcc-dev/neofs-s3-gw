@@ -12,10 +12,12 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nspcc-dev/neofs-s3-gw/api"
+	v4 "github.com/nspcc-dev/neofs-s3-gw/api/auth/signer/v4"
 	"github.com/nspcc-dev/neofs-s3-gw/api/data"
 	"github.com/nspcc-dev/neofs-s3-gw/api/layer"
 	"github.com/nspcc-dev/neofs-s3-gw/api/s3errors"
@@ -576,5 +578,51 @@ func TestPutObjectStandardHeadersRoundTrip(t *testing.T) {
 	for name, value := range want {
 		require.Equal(t, value, w.Header().Get(name), name)
 		require.Empty(t, w.Header().Get(api.MetadataPrefix+name), "%s must not be mirrored as user metadata", name)
+	}
+}
+
+// failAtEOF returns err instead of io.EOF, as body checks do.
+type failAtEOF struct {
+	io.Reader
+	err error
+}
+
+func (f failAtEOF) Read(p []byte) (int, error) {
+	n, err := f.Reader.Read(p)
+	if errors.Is(err, io.EOF) {
+		err = f.err
+	}
+	return n, err
+}
+
+// bodyCheckFailures are the errors of body checks and the S3 errors they give.
+var bodyCheckFailures = []struct {
+	name     string
+	err      error
+	expected s3errors.Error
+}{
+	{name: "digest", err: s3errors.GetAPIError(s3errors.ErrBadDigest), expected: s3errors.GetAPIError(s3errors.ErrBadDigest)},
+	{name: "chunk signature", err: v4.ErrInvalidChunkSignature, expected: s3errors.GetAPIError(s3errors.ErrSignatureDoesNotMatch)},
+	{name: "truncated", err: api.ErrBodyLengthMismatch, expected: s3errors.GetAPIError(s3errors.ErrIncompleteBody)},
+}
+
+func TestPutObjectBodyCheck(t *testing.T) {
+	const content = "content"
+
+	for _, tc := range bodyCheckFailures {
+		t.Run(tc.name, func(t *testing.T) {
+			hc := prepareHandlerContext(t)
+
+			bktName, objName := "bucket-body-check", "object"
+			bktInfo := createTestBucket(hc, bktName)
+
+			w, r := prepareTestPayloadRequest(hc, bktName, objName, failAtEOF{strings.NewReader(content), tc.err})
+			r.ContentLength = int64(len(content))
+			hc.Handler().PutObjectHandler(w, r)
+			assertS3Error(t, w, tc.expected)
+
+			_, err := hc.Layer().GetObjectInfo(hc.Context(), &layer.HeadObjectParams{BktInfo: bktInfo, Object: objName})
+			require.Error(t, err)
+		})
 	}
 }

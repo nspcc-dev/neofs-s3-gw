@@ -25,6 +25,7 @@ type (
 		strict     bool              // any query parameter besides commonQueryParams is not implemented
 		handler    func(Handler, http.ResponseWriter, *http.Request)
 		unlimited  bool // served outside the max clients limiter
+		streamed   bool // handler reads the body itself, see readWholeBody
 	}
 )
 
@@ -71,6 +72,7 @@ var (
 			objectPath: true,
 			uploadPart: true,
 			handler:    Handler.UploadPartHandler,
+			streamed:   true,
 		},
 		{
 			name:       "ListObjectParts",
@@ -231,6 +233,7 @@ var (
 			method:     http.MethodPut,
 			objectPath: true,
 			handler:    Handler.PutObjectHandler,
+			streamed:   true,
 		},
 		{
 			name:       "DeleteObject",
@@ -606,6 +609,7 @@ var (
 			bucketPath: true,
 			formData:   true,
 			handler:    Handler.PostObject,
+			streamed:   true,
 		},
 		{
 			name:       "DeleteMultipleObjects",

@@ -38,6 +38,9 @@ func (h *captureHandler) capture(w http.ResponseWriter, r *http.Request) {
 func (h *captureHandler) GetObjectHandler(w http.ResponseWriter, r *http.Request)  { h.capture(w, r) }
 func (h *captureHandler) HeadObjectHandler(w http.ResponseWriter, r *http.Request) { h.capture(w, r) }
 func (h *captureHandler) PutObjectHandler(w http.ResponseWriter, r *http.Request)  { h.capture(w, r) }
+func (h *captureHandler) ListenBucketNotificationHandler(w http.ResponseWriter, r *http.Request) {
+	h.capture(w, r)
+}
 func (h *captureHandler) GetObjectTaggingHandler(w http.ResponseWriter, r *http.Request) {
 	h.capture(w, r)
 }
