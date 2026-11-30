@@ -311,10 +311,16 @@ func (c *center) Authenticate(r *http.Request) (*Box, error) {
 	}
 
 	clonedRequest := cloneRequest(r, authHdr)
-	// AWS S3 rejects any unsigned x-amz-* header, the trailer declaration is the
-	// one the payload check relies on.
-	if r.Header.Get(AmzTrailer) != clonedRequest.Header.Get(AmzTrailer) {
-		return nil, s3errors.GetAPIError(s3errors.ErrUnsignedHeaders)
+	// AWS S3 rejects unsigned x-amz-* headers. x-amz-content-sha256 is covered
+	// as the payload hash.
+	for name := range r.Header {
+		if _, signed := clonedRequest.Header[name]; signed || strings.EqualFold(name, AmzContentSha256) {
+			continue
+		}
+
+		if strings.HasPrefix(strings.ToLower(name), "x-amz-") {
+			return nil, s3errors.GetAPIError(s3errors.ErrUnsignedHeaders)
+		}
 	}
 
 	if err = c.checkSign(authHdr, box, clonedRequest, signatureDateTime); err != nil {

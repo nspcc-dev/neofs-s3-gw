@@ -15,6 +15,7 @@ This document outlines major changes between releases.
 
 ### Fixed
 - Request bodies not checked against the signed `x-amz-content-sha256` payload hash (#1432)
+- Unsigned `x-amz-*` headers accepted in signed requests (#1432)
 - `DeleteObjectTagging` not removing tags set by `PutObject` (#1429)
 - `x-amz-tagging-count` counting tags set by `PutObject` after they were removed (#1429)
 - `GetObject` and `HeadObject` returning a tag object after several `PutObjectTagging` calls (#1418)

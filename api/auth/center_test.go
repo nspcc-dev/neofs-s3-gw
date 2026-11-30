@@ -1794,3 +1794,51 @@ func TestAuthenticatePayloadHash(t *testing.T) {
 		}
 	})
 }
+
+func TestAuthenticateUnsignedHeaders(t *testing.T) {
+	const secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+
+	var (
+		accessKeyID = strings.ReplaceAll(oidtest.Address().String(), "/", "0")
+		c           = &center{cli: &boxStub{box: &accessbox.Box{Gate: &accessbox.GateData{AccessKey: secret}}}}
+		signTime    = time.Now().UTC()
+		date        = signTime.Format(timeFormatISO8601)
+		scope       = signTime.Format("20060102") + "/us-east-1/s3/aws4_request"
+	)
+
+	// x-amz-content-sha256 is sent unsigned.
+	newRequest := func() *http.Request {
+		canonical := "PUT\n/object\n\nhost:bucket.s3.example.com\nx-amz-date:" + date + "\n\nhost;x-amz-date\n" + UnsignedPayload
+		sum := sha256.Sum256([]byte(canonical))
+		signature := signStr(secret, "s3", "us-east-1", signTime, "AWS4-HMAC-SHA256\n"+date+"\n"+scope+"\n"+hex.EncodeToString(sum[:]))
+
+		r := httptest.NewRequest(http.MethodPut, "http://bucket.s3.example.com/object", strings.NewReader("payload"))
+		r.Header.Set(AmzDate, date)
+		r.Header.Set(AmzContentSha256, UnsignedPayload)
+		r.Header.Set(AuthorizationHdr, "AWS4-HMAC-SHA256 Credential="+accessKeyID+"/"+scope+
+			", SignedHeaders=host;x-amz-date, Signature="+signature)
+		return r
+	}
+
+	_, err := c.Authenticate(newRequest())
+	require.NoError(t, err)
+
+	t.Run("other headers", func(t *testing.T) {
+		r := newRequest()
+		r.Header.Set("Content-Type", "text/plain")
+		r.Header.Set("User-Agent", "client/1.0")
+
+		_, err := c.Authenticate(r)
+		require.NoError(t, err)
+	})
+
+	for _, name := range []string{"X-Amz-Copy-Source", "X-Amz-Acl", "X-Amz-Tagging", "X-Amz-Meta-Key", "x-amz-trailer"} {
+		t.Run(name, func(t *testing.T) {
+			r := newRequest()
+			r.Header[name] = []string{"value"}
+
+			_, err := c.Authenticate(r)
+			require.ErrorIs(t, err, s3errors.GetAPIError(s3errors.ErrUnsignedHeaders))
+		})
+	}
+}
