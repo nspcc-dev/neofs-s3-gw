@@ -141,6 +141,70 @@ func (x *TokensV2) GetSessionTokenV2() []byte {
 	return nil
 }
 
+// S3ContractEntry is one S3 Gateway entry stored in an Access Box contract
+// record. gateTokens is the serialized TokensV2 payload used by an AccessBox
+// Gate. It deliberately keeps the existing signed session token representation
+// unchanged while adding contract-entry-specific data around it.
+type S3ContractEntry struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Version       uint32                 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	GateTokens    []byte                 `protobuf:"bytes,2,opt,name=gateTokens,proto3" json:"gateTokens,omitempty"`
+	Namespace     string                 `protobuf:"bytes,3,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *S3ContractEntry) Reset() {
+	*x = S3ContractEntry{}
+	mi := &file_creds_accessbox_accessbox_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *S3ContractEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*S3ContractEntry) ProtoMessage() {}
+
+func (x *S3ContractEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_creds_accessbox_accessbox_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use S3ContractEntry.ProtoReflect.Descriptor instead.
+func (*S3ContractEntry) Descriptor() ([]byte, []int) {
+	return file_creds_accessbox_accessbox_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *S3ContractEntry) GetVersion() uint32 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *S3ContractEntry) GetGateTokens() []byte {
+	if x != nil {
+		return x.GateTokens
+	}
+	return nil
+}
+
+func (x *S3ContractEntry) GetNamespace() string {
+	if x != nil {
+		return x.Namespace
+	}
+	return ""
+}
+
 type AccessBox_Gate struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Tokens        []byte                 `protobuf:"bytes,1,opt,name=tokens,proto3" json:"tokens,omitempty"`
@@ -150,7 +214,7 @@ type AccessBox_Gate struct {
 
 func (x *AccessBox_Gate) Reset() {
 	*x = AccessBox_Gate{}
-	mi := &file_creds_accessbox_accessbox_proto_msgTypes[2]
+	mi := &file_creds_accessbox_accessbox_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -162,7 +226,7 @@ func (x *AccessBox_Gate) String() string {
 func (*AccessBox_Gate) ProtoMessage() {}
 
 func (x *AccessBox_Gate) ProtoReflect() protoreflect.Message {
-	mi := &file_creds_accessbox_accessbox_proto_msgTypes[2]
+	mi := &file_creds_accessbox_accessbox_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -195,7 +259,7 @@ type AccessBox_ContainerPolicy struct {
 
 func (x *AccessBox_ContainerPolicy) Reset() {
 	*x = AccessBox_ContainerPolicy{}
-	mi := &file_creds_accessbox_accessbox_proto_msgTypes[3]
+	mi := &file_creds_accessbox_accessbox_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -207,7 +271,7 @@ func (x *AccessBox_ContainerPolicy) String() string {
 func (*AccessBox_ContainerPolicy) ProtoMessage() {}
 
 func (x *AccessBox_ContainerPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_creds_accessbox_accessbox_proto_msgTypes[3]
+	mi := &file_creds_accessbox_accessbox_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -254,7 +318,13 @@ const file_creds_accessbox_accessbox_proto_rawDesc = "" +
 	"\x06policy\x18\x02 \x01(\fR\x06policy\"P\n" +
 	"\bTokensV2\x12\x1c\n" +
 	"\taccessKey\x18\x01 \x01(\fR\taccessKey\x12&\n" +
-	"\x0esessionTokenV2\x18\x02 \x01(\fR\x0esessionTokenV2B;Z9github.com/nspcc-dev/neofs-s3-gw/creds/tokenbox;accessboxb\x06proto3"
+	"\x0esessionTokenV2\x18\x02 \x01(\fR\x0esessionTokenV2\"i\n" +
+	"\x0fS3ContractEntry\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\rR\aversion\x12\x1e\n" +
+	"\n" +
+	"gateTokens\x18\x02 \x01(\fR\n" +
+	"gateTokens\x12\x1c\n" +
+	"\tnamespace\x18\x03 \x01(\tR\tnamespaceB;Z9github.com/nspcc-dev/neofs-s3-gw/creds/tokenbox;accessboxb\x06proto3"
 
 var (
 	file_creds_accessbox_accessbox_proto_rawDescOnce sync.Once
@@ -268,16 +338,17 @@ func file_creds_accessbox_accessbox_proto_rawDescGZIP() []byte {
 	return file_creds_accessbox_accessbox_proto_rawDescData
 }
 
-var file_creds_accessbox_accessbox_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_creds_accessbox_accessbox_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_creds_accessbox_accessbox_proto_goTypes = []any{
 	(*AccessBox)(nil),                 // 0: accessbox.AccessBox
 	(*TokensV2)(nil),                  // 1: accessbox.TokensV2
-	(*AccessBox_Gate)(nil),            // 2: accessbox.AccessBox.Gate
-	(*AccessBox_ContainerPolicy)(nil), // 3: accessbox.AccessBox.ContainerPolicy
+	(*S3ContractEntry)(nil),           // 2: accessbox.S3ContractEntry
+	(*AccessBox_Gate)(nil),            // 3: accessbox.AccessBox.Gate
+	(*AccessBox_ContainerPolicy)(nil), // 4: accessbox.AccessBox.ContainerPolicy
 }
 var file_creds_accessbox_accessbox_proto_depIdxs = []int32{
-	2, // 0: accessbox.AccessBox.gates:type_name -> accessbox.AccessBox.Gate
-	3, // 1: accessbox.AccessBox.containerPolicy:type_name -> accessbox.AccessBox.ContainerPolicy
+	3, // 0: accessbox.AccessBox.gates:type_name -> accessbox.AccessBox.Gate
+	4, // 1: accessbox.AccessBox.containerPolicy:type_name -> accessbox.AccessBox.ContainerPolicy
 	2, // [2:2] is the sub-list for method output_type
 	2, // [2:2] is the sub-list for method input_type
 	2, // [2:2] is the sub-list for extension type_name
@@ -296,7 +367,7 @@ func file_creds_accessbox_accessbox_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_creds_accessbox_accessbox_proto_rawDesc), len(file_creds_accessbox_accessbox_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   4,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
