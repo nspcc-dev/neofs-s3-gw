@@ -340,7 +340,9 @@ func (n *layer) uploadPart(ctx context.Context, multipartInfo *data.MultipartInf
 		chunk = n.buffers.Get().(*[]byte)
 		isReturnToPool = true
 	} else {
-		smallChunk := make([]byte, p.Size)
+		// A byte more makes the last read reach the end of the body, where body
+		// checks fail, before the part is stored.
+		smallChunk := make([]byte, p.Size+1)
 		chunk = &smallChunk
 	}
 
@@ -1855,14 +1857,19 @@ func (n *layer) manualSlice(ctx context.Context, bktInfo *data.BucketInfo, prm P
 			prm.Multipart.SplitFirstID = &localSplitFirstID
 		}
 
+		// Not io.ReadAtLeast: it reports a short last chunk as io.ErrUnexpectedEOF,
+		// which is also how truncated bodies end, and drops errors of full chunks.
 		var (
 			nBts    int
-			readErr = io.EOF
+			readErr error
 		)
-		// Reading into an empty buffer never reports EOF, and an empty part has
-		// no payload anyway.
-		if len(chunk) > 0 {
-			nBts, readErr = io.ReadAtLeast(payloadReader, chunk, len(chunk))
+		for nBts < len(chunk) && readErr == nil {
+			var n int
+			n, readErr = payloadReader.Read(chunk[nBts:])
+			nBts += n
+		}
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return id, nil, fmt.Errorf("read payload chunk: %w", readErr)
 		}
 		totalBytes += int64(nBts)
 
@@ -1904,17 +1911,9 @@ func (n *layer) manualSlice(ctx context.Context, bktInfo *data.BucketInfo, prm P
 			measuredObjects = append(measuredObjects, mObj)
 		}
 
-		if readErr == nil {
-			continue
+		if readErr != nil {
+			break
 		}
-
-		// If an EOF happens after reading fewer than min bytes, ReadAtLeast returns ErrUnexpectedEOF.
-		// We have the whole payload.
-		if !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-			return id, nil, fmt.Errorf("read payload chunk: %w", readErr)
-		}
-
-		break
 	}
 
 	partHeaders := make(map[string]string, 6)

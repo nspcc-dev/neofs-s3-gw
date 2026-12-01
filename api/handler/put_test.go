@@ -533,6 +533,8 @@ var bodyCheckFailures = []struct {
 	{name: "digest", err: s3errors.GetAPIError(s3errors.ErrBadDigest), expected: s3errors.GetAPIError(s3errors.ErrBadDigest)},
 	{name: "chunk signature", err: v4.ErrInvalidChunkSignature, expected: s3errors.GetAPIError(s3errors.ErrSignatureDoesNotMatch)},
 	{name: "truncated", err: api.ErrBodyLengthMismatch, expected: s3errors.GetAPIError(s3errors.ErrIncompleteBody)},
+	// countBody turns it into ErrBodyLengthMismatch.
+	{name: "unexpected EOF", err: io.ErrUnexpectedEOF, expected: s3errors.GetAPIError(s3errors.ErrInternalError)},
 }
 
 func TestPutObjectBodyCheck(t *testing.T) {

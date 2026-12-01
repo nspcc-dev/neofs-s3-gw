@@ -3,10 +3,13 @@ package handler
 import (
 	"bytes"
 	"encoding/xml"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/nspcc-dev/neofs-s3-gw/api/layer"
@@ -147,6 +150,44 @@ func TestMultipartUploadEmptyPart(t *testing.T) {
 			require.Equal(t, len(payload), w.Body.Len())
 			require.True(t, bytes.Equal(payload, w.Body.Bytes()))
 		})
+	}
+}
+
+// The body is checked at its end, a failure there must not store the part.
+func TestUploadPartBodyCheck(t *testing.T) {
+	for _, size := range []int{0, 5} {
+		for _, tc := range bodyCheckFailures {
+			t.Run(strconv.Itoa(size)+" bytes, "+tc.name, func(t *testing.T) {
+				hc := prepareHandlerContext(t)
+
+				bktName, objName := "bucket-for-part-body-check", "object"
+				bktInfo := createTestBucket(hc, bktName)
+
+				multipartInfo := createMultipartUpload(hc, bktName, objName, map[string]string{})
+				uploadPart(hc, bktName, objName, multipartInfo.UploadID, 1, 5)
+				stored := len(hc.MockedPool().AllObjects(bktInfo.CID))
+
+				query := make(url.Values)
+				query.Set(uploadIDQuery, multipartInfo.UploadID)
+				query.Set(partNumberQuery, "2")
+
+				w, r := prepareTestRequestWithQuery(hc, bktName, objName, query, nil)
+				r.Body = io.NopCloser(failAtEOF{strings.NewReader(strings.Repeat("a", size)), tc.err})
+				r.ContentLength = int64(size)
+				hc.Handler().UploadPartHandler(w, r)
+				assertS3Error(t, w, tc.expected)
+				require.Len(t, hc.MockedPool().AllObjects(bktInfo.CID), stored)
+
+				query.Del(partNumberQuery)
+				w, r = prepareTestFullRequest(hc, bktName, objName, query, nil)
+				hc.Handler().ListPartsHandler(w, r)
+				assertStatus(t, w, http.StatusOK)
+
+				var resp ListPartsResponse
+				require.NoError(t, xml.NewDecoder(w.Result().Body).Decode(&resp))
+				require.Len(t, resp.Parts, 1)
+			})
+		}
 	}
 }
 
