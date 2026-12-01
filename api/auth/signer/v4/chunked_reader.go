@@ -7,6 +7,7 @@ package v4
 import (
 	"bufio"
 	"bytes"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -172,7 +173,7 @@ func (cr *chunkedReader) validateChunkData() error {
 			return fmt.Errorf("GetSignature: %w", err)
 		}
 
-		if cr.chunkSignature != hex.EncodeToString(calculatedSignature) {
+		if !hmac.Equal([]byte(cr.chunkSignature), []byte(hex.EncodeToString(calculatedSignature))) {
 			return ErrInvalidChunkSignature
 		}
 	}
@@ -313,7 +314,7 @@ func (cr *chunkedReader) verifyTrailerSignature(trailer []byte) error {
 
 	var calculated = cr.streamSigner.GetTrailerSignature(trailer)
 
-	if string(bytes.TrimSpace(value)) != hex.EncodeToString(calculated) {
+	if !hmac.Equal(bytes.TrimSpace(value), []byte(hex.EncodeToString(calculated))) {
 		return ErrInvalidTrailerSignature
 	}
 

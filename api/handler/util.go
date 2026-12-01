@@ -63,8 +63,8 @@ func transformToS3Error(err error) error {
 		return s3errors.GetAPIError(s3errors.ErrInvalidArgument)
 	}
 
-	if errors.Is(err, api.ErrBodyLengthMismatch) {
-		return s3errors.GetAPIError(s3errors.ErrIncompleteBody)
+	if bodyErr := api.BodyError(err); bodyErr != nil {
+		return bodyErr
 	}
 
 	if errors.Is(err, layer.ErrTooManyObjectForDeletion) {

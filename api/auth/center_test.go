@@ -296,6 +296,37 @@ func TestCheckFormDataMalformedDate(t *testing.T) {
 	require.Zero(t, cli.calls)
 }
 
+// failAtEOF returns err instead of io.EOF.
+type failAtEOF struct {
+	io.Reader
+	err error
+}
+
+func (f failAtEOF) Read(p []byte) (int, error) {
+	n, err := f.Reader.Read(p)
+	if errors.Is(err, io.EOF) {
+		err = f.err
+	}
+	return n, err
+}
+
+func TestCheckFormDataReadsWholeBody(t *testing.T) {
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	require.NoError(t, form.WriteField("key", "foo.txt"))
+	require.NoError(t, form.Close())
+	body.WriteString("epilogue the parser does not read")
+
+	var digestErr = s3errors.GetAPIError(s3errors.ErrBadDigest)
+
+	r, err := http.NewRequest(http.MethodPost, "/bucket", io.NopCloser(failAtEOF{&body, digestErr}))
+	require.NoError(t, err)
+	r.Header.Set(ContentTypeHdr, form.FormDataContentType())
+
+	_, err = new(center).checkFormData(r)
+	require.ErrorIs(t, err, digestErr)
+}
+
 // TestAwsEncodedChunkReaderSignedTrailer checks the example from
 // https://docs.aws.amazon.com/AmazonS3/latest/API/sigv4-streaming-trailers.html
 func TestAwsEncodedChunkReaderSignedTrailer(t *testing.T) {
@@ -1715,6 +1746,130 @@ func TestAuthenticateTrailerDeclaration(t *testing.T) {
 				return
 			}
 			require.ErrorContains(t, err, tc.err)
+		})
+	}
+}
+
+func TestAuthenticatePayloadHash(t *testing.T) {
+	const secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+
+	var (
+		accessKeyID = strings.ReplaceAll(oidtest.Address().String(), "/", "0")
+		c           = &center{cli: &boxStub{box: &accessbox.Box{Gate: &accessbox.GateData{AccessKey: secret}}}}
+		signTime    = time.Now().UTC()
+		date        = signTime.Format(timeFormatISO8601)
+		scope       = signTime.Format("20060102") + "/us-east-1/s3/aws4_request"
+		bodySum     = sha256.Sum256([]byte("payload"))
+		bodyHash    = hex.EncodeToString(bodySum[:])
+		mismatch    = s3errors.GetAPIError(s3errors.ErrContentSHA256Mismatch)
+	)
+
+	// header is x-amz-content-sha256, empty to omit it.
+	newRequest := func(body, header string) *http.Request {
+		headers, signedHeaders, signedHash := "host:bucket.s3.example.com\n", "host", emptyStringSHA256
+		if header != "" {
+			headers += "x-amz-content-sha256:" + header + "\n"
+			signedHeaders += ";x-amz-content-sha256"
+			signedHash = header
+		}
+		headers += "x-amz-date:" + date + "\n"
+		signedHeaders += ";x-amz-date"
+		canonical := "PUT\n/object\n\n" + headers + "\n" + signedHeaders + "\n" + signedHash
+		sum := sha256.Sum256([]byte(canonical))
+		signature := signStr(secret, "s3", "us-east-1", signTime, "AWS4-HMAC-SHA256\n"+date+"\n"+scope+"\n"+hex.EncodeToString(sum[:]))
+
+		r := httptest.NewRequest(http.MethodPut, "http://bucket.s3.example.com/object", strings.NewReader(body))
+		r.Header.Set(AmzDate, date)
+		if header != "" {
+			r.Header.Set(AmzContentSha256, header)
+		}
+		r.Header.Set(AuthorizationHdr, "AWS4-HMAC-SHA256 Credential="+accessKeyID+"/"+scope+
+			", SignedHeaders="+signedHeaders+", Signature="+signature)
+		return r
+	}
+
+	for _, tc := range []struct {
+		name    string
+		body    string
+		header  string
+		readErr error
+	}{
+		{name: "matching body", body: "payload", header: bodyHash},
+		{name: "matching body, upper case hash", body: "payload", header: strings.ToUpper(bodyHash)},
+		{name: "other body", body: "tampered", header: bodyHash, readErr: mismatch},
+		{name: "longer body", body: "payload and more", header: bodyHash, readErr: mismatch},
+		{name: "unsigned payload", body: "anything", header: UnsignedPayload},
+		{name: "no header, empty body"},
+		{name: "no header, non-empty body", body: "payload", readErr: mismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRequest(tc.body, tc.header)
+
+			_, err := c.Authenticate(r)
+			require.NoError(t, err)
+
+			data, err := io.ReadAll(r.Body)
+			if tc.readErr != nil {
+				require.ErrorIs(t, err, tc.readErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.body, string(data))
+		})
+	}
+
+	t.Run("invalid hash", func(t *testing.T) {
+		for _, header := range []string{"payload", bodyHash[:62], bodyHash + "00"} {
+			_, err := c.Authenticate(newRequest("payload", header))
+			require.ErrorIs(t, err, mismatch, header)
+		}
+	})
+}
+
+func TestAuthenticateUnsignedHeaders(t *testing.T) {
+	const secret = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+
+	var (
+		accessKeyID = strings.ReplaceAll(oidtest.Address().String(), "/", "0")
+		c           = &center{cli: &boxStub{box: &accessbox.Box{Gate: &accessbox.GateData{AccessKey: secret}}}}
+		signTime    = time.Now().UTC()
+		date        = signTime.Format(timeFormatISO8601)
+		scope       = signTime.Format("20060102") + "/us-east-1/s3/aws4_request"
+	)
+
+	// x-amz-content-sha256 is sent unsigned.
+	newRequest := func() *http.Request {
+		canonical := "PUT\n/object\n\nhost:bucket.s3.example.com\nx-amz-date:" + date + "\n\nhost;x-amz-date\n" + UnsignedPayload
+		sum := sha256.Sum256([]byte(canonical))
+		signature := signStr(secret, "s3", "us-east-1", signTime, "AWS4-HMAC-SHA256\n"+date+"\n"+scope+"\n"+hex.EncodeToString(sum[:]))
+
+		r := httptest.NewRequest(http.MethodPut, "http://bucket.s3.example.com/object", strings.NewReader("payload"))
+		r.Header.Set(AmzDate, date)
+		r.Header.Set(AmzContentSha256, UnsignedPayload)
+		r.Header.Set(AuthorizationHdr, "AWS4-HMAC-SHA256 Credential="+accessKeyID+"/"+scope+
+			", SignedHeaders=host;x-amz-date, Signature="+signature)
+		return r
+	}
+
+	_, err := c.Authenticate(newRequest())
+	require.NoError(t, err)
+
+	t.Run("other headers", func(t *testing.T) {
+		r := newRequest()
+		r.Header.Set("Content-Type", "text/plain")
+		r.Header.Set("User-Agent", "client/1.0")
+
+		_, err := c.Authenticate(r)
+		require.NoError(t, err)
+	})
+
+	for _, name := range []string{"X-Amz-Copy-Source", "X-Amz-Acl", "X-Amz-Tagging", "X-Amz-Meta-Key", "x-amz-trailer"} {
+		t.Run(name, func(t *testing.T) {
+			r := newRequest()
+			r.Header[name] = []string{"value"}
+
+			_, err := c.Authenticate(r)
+			require.ErrorIs(t, err, s3errors.GetAPIError(s3errors.ErrUnsignedHeaders))
 		})
 	}
 }

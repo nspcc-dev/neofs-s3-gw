@@ -276,8 +276,13 @@ func Attach(r *mux.Router, domains []string, m MaxClients, h Handler, center aut
 		appendPreflight(h),
 	)
 
+	r.Use(checkFormBodyMW)
+
 	// Attach user authentication for all S3 routes.
 	AttachUserAuth(r, center, log)
+
+	// Before countBody: ExpectBodyLength needs bodyReader outermost.
+	r.Use(checkBodyMW)
 
 	// Count request bodies after authentication unwrapped them.
 	r.Use(countBody)
@@ -286,8 +291,14 @@ func Attach(r *mux.Router, domains []string, m MaxClients, h Handler, center aut
 	for i := range operations {
 		var (
 			op = &operations[i]
-			f  = metrics.APIStats(op.metric, func(w http.ResponseWriter, r *http.Request) { op.handler(h, w, r) })
+			f  = func(w http.ResponseWriter, r *http.Request) { op.handler(h, w, r) }
 		)
+
+		// Unlimited operations would buffer bodies outside the max clients limiter.
+		if !op.streamed && !op.unlimited {
+			f = readWholeBody(f)
+		}
+		f = metrics.APIStats(op.metric, f)
 
 		if !op.unlimited {
 			f = m.Handle(f)
@@ -295,7 +306,7 @@ func Attach(r *mux.Router, domains []string, m MaxClients, h Handler, center aut
 
 		handlers[op.name] = f
 	}
-	handlers[listBucketsOperation] = m.Handle(metrics.APIStats("listbuckets", h.ListBucketsHandler))
+	handlers[listBucketsOperation] = m.Handle(metrics.APIStats("listbuckets", readWholeBody(h.ListBucketsHandler)))
 	handlers[notImplementedOperation] = metrics.APIStats("notimplemented", notImplementedHandler)
 
 	var (

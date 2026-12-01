@@ -1,12 +1,14 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -62,6 +64,14 @@ type (
 		IsPresigned  bool
 		Expiration   time.Duration
 		PayloadHash  string
+	}
+
+	// payloadHashReader fails the last read if the body does not match the
+	// payload hash.
+	payloadHashReader struct {
+		io.ReadCloser
+		hash     hash.Hash
+		expected []byte
 	}
 )
 
@@ -301,17 +311,25 @@ func (c *center) Authenticate(r *http.Request) (*Box, error) {
 	}
 
 	clonedRequest := cloneRequest(r, authHdr)
-	// AWS S3 rejects any unsigned x-amz-* header, the trailer declaration is the
-	// one the payload check relies on.
-	if r.Header.Get(AmzTrailer) != clonedRequest.Header.Get(AmzTrailer) {
-		return nil, s3errors.GetAPIError(s3errors.ErrUnsignedHeaders)
+	// AWS S3 rejects unsigned x-amz-* headers. x-amz-content-sha256 is covered
+	// as the payload hash.
+	for name := range r.Header {
+		if _, signed := clonedRequest.Header[name]; signed || strings.EqualFold(name, AmzContentSha256) {
+			continue
+		}
+
+		if strings.HasPrefix(strings.ToLower(name), "x-amz-") {
+			return nil, s3errors.GetAPIError(s3errors.ErrUnsignedHeaders)
+		}
 	}
 
 	if err = c.checkSign(authHdr, box, clonedRequest, signatureDateTime); err != nil {
 		return nil, err
 	}
 
-	amzContent := r.Header.Get(AmzContentSha256)
+	// Not the header: checkSign sets the empty body hash if it is missing,
+	// presigned URLs default to UNSIGNED-PAYLOAD.
+	amzContent := authHdr.PayloadHash
 
 	switch amzContent {
 	case ContentEncodingChunked, ContentEncodingChunkedTrailer:
@@ -340,6 +358,13 @@ func (c *center) Authenticate(r *http.Request) (*Box, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", err, s3errors.GetAPIError(s3errors.ErrUnsupportedTrailer))
 		}
+	case UnsignedPayload:
+	default:
+		expected, err := hex.DecodeString(amzContent)
+		if err != nil || len(expected) != sha256.Size {
+			return nil, s3errors.GetAPIError(s3errors.ErrContentSHA256Mismatch)
+		}
+		r.Body = &payloadHashReader{ReadCloser: r.Body, hash: sha256.New(), expected: expected}
 	}
 
 	result := &Box{AccessBox: box}
@@ -381,11 +406,20 @@ func (c *center) getBox(ctx context.Context, addr oid.Address) (*accessbox.Box, 
 }
 
 func (c *center) checkFormData(r *http.Request) (*Box, error) {
-	if err := r.ParseMultipartForm(maxFormSizeMemory); err != nil {
+	var err = r.ParseMultipartForm(maxFormSizeMemory)
+	if err == nil {
+		// Body checks fail at the end, which the parser may not read.
+		_, err = io.Copy(io.Discard, r.Body)
+	}
+
+	if err != nil {
+		if s3Err, ok := errors.AsType[s3errors.Error](err); ok {
+			return nil, s3Err
+		}
 		return nil, s3errors.GetAPIError(s3errors.ErrInvalidArgument)
 	}
 
-	if err := prepareForm(r.MultipartForm); err != nil {
+	if err = prepareForm(r.MultipartForm); err != nil {
 		return nil, fmt.Errorf("couldn't parse form: %w", err)
 	}
 
@@ -426,7 +460,7 @@ func (c *center) checkFormData(r *http.Request) (*Box, error) {
 	service, region := submatches["service"], submatches["region"]
 
 	signature := signStr(secret, service, region, signatureDateTime, policy)
-	if signature != MultipartFormValue(r, "x-amz-signature") {
+	if !hmac.Equal([]byte(signature), []byte(MultipartFormValue(r, "x-amz-signature"))) {
 		return nil, s3errors.GetAPIError(s3errors.ErrSignatureDoesNotMatch)
 	}
 
@@ -474,7 +508,7 @@ func (c *center) checkSign(authHeader *authHeader, box *accessbox.Box, request *
 		}
 	}
 
-	if authHeader.SignatureV4 != signHeaders(box.Gate.AccessKey, authHeader, request, signatureDateTime) {
+	if !hmac.Equal([]byte(authHeader.SignatureV4), []byte(signHeaders(box.Gate.AccessKey, authHeader, request, signatureDateTime))) {
 		return s3errors.GetAPIError(s3errors.ErrSignatureDoesNotMatch)
 	}
 
@@ -639,4 +673,15 @@ func prepareForm(form *multipart.Form) error {
 	}
 
 	return nil
+}
+
+func (p *payloadHashReader) Read(b []byte) (int, error) {
+	n, err := p.ReadCloser.Read(b)
+	p.hash.Write(b[:n])
+
+	if errors.Is(err, io.EOF) && !bytes.Equal(p.hash.Sum(nil), p.expected) {
+		return n, s3errors.GetAPIError(s3errors.ErrContentSHA256Mismatch)
+	}
+
+	return n, err
 }

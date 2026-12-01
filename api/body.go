@@ -1,12 +1,19 @@
 package api
 
 import (
+	"bytes"
+	"crypto/md5"
+	"encoding/base64"
 	"errors"
+	"hash"
 	"io"
 	"net/http"
 	"sync/atomic"
 
+	v4 "github.com/nspcc-dev/neofs-s3-gw/api/auth/signer/v4"
 	"github.com/nspcc-dev/neofs-s3-gw/api/metrics"
+	"github.com/nspcc-dev/neofs-s3-gw/api/s3errors"
+	"github.com/nspcc-dev/neofs-s3-gw/internal/limits"
 )
 
 type (
@@ -17,12 +24,34 @@ type (
 		expected int64
 		err      error
 	}
+
+	// checksumReader fails the last read if the body does not match a checksum.
+	checksumReader struct {
+		io.ReadCloser
+		checksums []bodyChecksum
+	}
+
+	bodyChecksum struct {
+		hash     hash.Hash
+		expected []byte
+	}
 )
 
 var (
-	// ErrBodyLengthMismatch is returned by request body reads when the body does
-	// not match the length set with ExpectBodyLength.
+	// ErrBodyLengthMismatch is returned by request body reads when the body is
+	// truncated or does not match the length set with ExpectBodyLength.
 	ErrBodyLengthMismatch = errors.New("body length mismatch")
+
+	// bodyChecksums are the headers carrying a checksum of the request body, in
+	// the order they are checked.
+	bodyChecksums = []string{
+		ContentMD5,
+		"X-Amz-Checksum-Crc32",
+		"X-Amz-Checksum-Crc32c",
+		"X-Amz-Checksum-Crc64nvme",
+		"X-Amz-Checksum-Sha1",
+		"X-Amz-Checksum-Sha256",
+	}
 )
 
 // countBody wraps request body to account bytes read from it.
@@ -35,6 +64,139 @@ func countBody(h http.Handler) http.Handler {
 
 		metrics.AddInputBytes(in.countBytes.Load())
 	})
+}
+
+// checkBodyMW verifies the body of requests other than PostObject, see
+// checkBody.
+func checkBodyMW(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqInfo := GetReqInfo(r.Context())
+		if reqInfo.API != "PostObject" {
+			if err := checkBody(r, reqInfo); err != nil {
+				WriteErrorResponse(w, reqInfo, err)
+				return
+			}
+		}
+
+		h.ServeHTTP(w, r)
+	})
+}
+
+// checkFormBodyMW verifies the body of PostObject, see checkBody. It goes
+// before authentication, which reads forms.
+func checkFormBodyMW(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqInfo := GetReqInfo(r.Context())
+		if reqInfo.API == "PostObject" {
+			if err := checkBody(r, reqInfo); err != nil {
+				WriteErrorResponse(w, reqInfo, err)
+				return
+			}
+		}
+
+		h.ServeHTTP(w, r)
+	})
+}
+
+// checkBody makes r.Body verify itself against Content-MD5 and
+// x-amz-checksum-* headers. x-amz-checksum-* of CompleteMultipartUpload
+// describe the object.
+func checkBody(r *http.Request, reqInfo *ReqInfo) error {
+	var checksums []bodyChecksum
+
+	for _, name := range bodyChecksums {
+		values := r.Header[name]
+		if len(values) == 0 || (name != ContentMD5 && reqInfo.API == "CompleteMultipartUpload") {
+			continue
+		}
+
+		var (
+			sum         = newBodyHash(name)
+			digest, err = base64.StdEncoding.DecodeString(values[0])
+		)
+
+		if len(values) > 1 || err != nil || len(digest) != sum.Size() {
+			if name == ContentMD5 {
+				return s3errors.GetAPIError(s3errors.ErrInvalidDigest)
+			}
+			return s3errors.GetAPIError(s3errors.ErrInvalidRequest)
+		}
+
+		checksums = append(checksums, bodyChecksum{hash: sum, expected: digest})
+	}
+
+	if len(checksums) > 0 {
+		r.Body = &checksumReader{ReadCloser: r.Body, checksums: checksums}
+	}
+
+	return nil
+}
+
+// newBodyHash returns the hash of a bodyChecksums header.
+func newBodyHash(name string) hash.Hash {
+	if name == ContentMD5 {
+		return md5.New()
+	}
+	return v4.NewChecksumHash(name)
+}
+
+func (c *checksumReader) Read(p []byte) (int, error) {
+	n, err := c.ReadCloser.Read(p)
+
+	for _, sum := range c.checksums {
+		sum.hash.Write(p[:n])
+
+		if errors.Is(err, io.EOF) && !bytes.Equal(sum.hash.Sum(nil), sum.expected) {
+			return n, s3errors.GetAPIError(s3errors.ErrBadDigest)
+		}
+	}
+
+	return n, err
+}
+
+// readWholeBody reads the whole body before h: payload checks fail at the end
+// of the body, which XML and JSON decoders may never read. Bodies over
+// [limits.MaxDocumentBodySize] are rejected.
+func readWholeBody(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(io.LimitReader(r.Body, limits.MaxDocumentBodySize+1))
+		if err == nil && len(data) > limits.MaxDocumentBodySize {
+			err = s3errors.GetAPIError(s3errors.ErrEntityTooLarge)
+		}
+
+		if err != nil {
+			WriteErrorResponse(w, GetReqInfo(r.Context()), bodyReadError(err))
+			return
+		}
+
+		r.Body = io.NopCloser(bytes.NewReader(data))
+		h(w, r)
+	}
+}
+
+// BodyError converts errors specific to request body reads to S3 errors. It
+// returns nil for other errors.
+func BodyError(err error) error {
+	switch {
+	case errors.Is(err, v4.ErrInvalidChunkSignature), errors.Is(err, v4.ErrInvalidTrailerSignature):
+		return s3errors.GetAPIError(s3errors.ErrSignatureDoesNotMatch)
+	case errors.Is(err, ErrBodyLengthMismatch):
+		return s3errors.GetAPIError(s3errors.ErrIncompleteBody)
+	default:
+		return nil
+	}
+}
+
+// bodyReadError converts errors of reading the whole body to S3 errors.
+func bodyReadError(err error) error {
+	if bodyErr := BodyError(err); bodyErr != nil {
+		return bodyErr
+	}
+
+	if errors.As(err, new(s3errors.Error)) {
+		return err
+	}
+	return s3errors.GetAPIError(s3errors.ErrBadRequest)
 }
 
 // ExpectBodyLength makes further reads of r.Body fail with
@@ -54,6 +216,12 @@ func (r *bodyReader) Read(p []byte) (int, error) {
 
 	n, err := r.ReadCloser.Read(p)
 	total := int64(r.countBytes.Add(uint64(n)))
+
+	// net/http and aws-chunked decoding report truncated bodies so.
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		r.err = ErrBodyLengthMismatch
+		return n, r.err
+	}
 
 	if r.expected < 0 {
 		return n, err

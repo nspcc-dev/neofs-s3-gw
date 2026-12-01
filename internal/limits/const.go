@@ -15,4 +15,7 @@ const (
 
 	// MaxAccessBoxSize is the maximum payload size of an access box object.
 	MaxAccessBoxSize = 65536 // 64 KB.
+
+	// MaxDocumentBodySize limits the body of requests other than uploads.
+	MaxDocumentBodySize = 20 << 20 // 20 MiB.
 )
