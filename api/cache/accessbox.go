@@ -11,10 +11,20 @@ import (
 )
 
 type (
-	// AccessBoxCache stores an access box by its address.
+	// AccessBoxCache stores an access box by its storage-specific key.
 	AccessBoxCache struct {
-		logger *zap.Logger
-		cache  gcache.Cache
+		logger   *zap.Logger
+		cache    gcache.Cache
+		lifetime time.Duration
+	}
+
+	accessBoxSource uint8
+
+	// AccessBoxCacheKey identifies an access box without allowing the legacy
+	// object-address and Access Box contract ID namespaces to overlap.
+	AccessBoxCacheKey struct {
+		source accessBoxSource
+		value  string
 	}
 
 	// Config stores expiration params for cache.
@@ -30,7 +40,23 @@ const (
 	DefaultAccessBoxCacheSize = 100
 	// DefaultAccessBoxCacheLifetime is a default lifetime of entries in cache.
 	DefaultAccessBoxCacheLifetime = 10 * time.Minute
+
+	accessBoxSourceLegacy accessBoxSource = iota
+	accessBoxSourceContract
 )
+
+// LegacyAccessBoxCacheKey returns the cache key for an access box stored as a
+// NeoFS object.
+func LegacyAccessBoxCacheKey(address oid.Address) AccessBoxCacheKey {
+	return AccessBoxCacheKey{source: accessBoxSourceLegacy, value: address.String()}
+}
+
+// ContractAccessBoxCacheKey returns the cache key for an access box stored in
+// the Access Box contract. The ID is copied so that later changes to id do not
+// change the key.
+func ContractAccessBoxCacheKey(id []byte) AccessBoxCacheKey {
+	return AccessBoxCacheKey{source: accessBoxSourceContract, value: string(id)}
+}
 
 // DefaultAccessBoxConfig returns new default cache expiration values.
 func DefaultAccessBoxConfig(logger *zap.Logger) *Config {
@@ -45,12 +71,12 @@ func DefaultAccessBoxConfig(logger *zap.Logger) *Config {
 func NewAccessBoxCache(config *Config) *AccessBoxCache {
 	gc := gcache.New(config.Size).LRU().Expiration(config.Lifetime).Build()
 
-	return &AccessBoxCache{cache: gc, logger: config.Logger}
+	return &AccessBoxCache{cache: gc, logger: config.Logger, lifetime: config.Lifetime}
 }
 
 // Get returns a cached object.
-func (o *AccessBoxCache) Get(address oid.Address) *accessbox.Box {
-	entry, err := o.cache.Get(address)
+func (o *AccessBoxCache) Get(key AccessBoxCacheKey) *accessbox.Box {
+	entry, err := o.cache.Get(key)
 	if err != nil {
 		return nil
 	}
@@ -66,6 +92,18 @@ func (o *AccessBoxCache) Get(address oid.Address) *accessbox.Box {
 }
 
 // Put stores an object to cache.
-func (o *AccessBoxCache) Put(address oid.Address, box *accessbox.Box) error {
-	return o.cache.Set(address, box)
+func (o *AccessBoxCache) Put(key AccessBoxCacheKey, box *accessbox.Box) error {
+	return o.cache.Set(key, box)
+}
+
+// PutUntil stores an object in cache no later than until. It is useful for
+// entries whose source has a fixed expiry, such as Access Box contract records.
+// An already expired entry is deliberately not cached.
+func (o *AccessBoxCache) PutUntil(key AccessBoxCacheKey, box *accessbox.Box, until time.Time) error {
+	lifetime := min(time.Until(until), o.lifetime)
+	if lifetime <= 0 {
+		return nil
+	}
+
+	return o.cache.SetWithExpire(key, box, lifetime)
 }

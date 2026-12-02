@@ -7,6 +7,7 @@ import (
 	"github.com/nspcc-dev/neo-go/pkg/rpcclient"
 	"github.com/nspcc-dev/neo-go/pkg/rpcclient/invoker"
 	"github.com/nspcc-dev/neo-go/pkg/util"
+	rpcaccessbox "github.com/nspcc-dev/neofs-contract/rpc/accessbox"
 	rpcNNS "github.com/nspcc-dev/neofs-contract/rpc/nns"
 	"go.uber.org/zap"
 )
@@ -17,10 +18,12 @@ type (
 		NetMapContract    util.Uint160
 		ContainerContract util.Uint160
 		NNSContractReader *rpcNNS.ContractReader
+		// AccessBoxContractReader is nil when accessbox.neofs is not registered.
+		AccessBoxContractReader *rpcaccessbox.ContractReader
 	}
 )
 
-// ResolveContracts resolves contracts.
+// ResolveContracts resolves required contracts and, when registered, Access Box.
 func ResolveContracts(ctx context.Context, log *zap.Logger, rpcHTTPEndpoints []string) (ResolvedContracts, error) {
 	var (
 		opt    rpcclient.Options
@@ -42,7 +45,8 @@ func ResolveContracts(ctx context.Context, log *zap.Logger, rpcHTTPEndpoints []s
 			continue
 		}
 
-		nnsReader, err := rpcNNS.NewInferredReader(cl, invoker.New(cl, nil))
+		inv := invoker.New(cl, nil)
+		nnsReader, err := rpcNNS.NewInferredReader(cl, inv)
 		if err != nil {
 			log.Info("couldn't create inferred reader", zap.String("endpoint", endpoint), zap.Error(err))
 			continue
@@ -60,9 +64,23 @@ func ResolveContracts(ctx context.Context, log *zap.Logger, rpcHTTPEndpoints []s
 			log.Info("couldn't resolve cotanier contract", zap.String("endpoint", endpoint), zap.Error(err))
 			continue
 		}
+		accessBoxContract, err := nnsReader.ResolveFSContract(rpcNNS.NameAccessBox)
+		if err != nil {
+			if isAccessBoxNNSAbsent(err) {
+				log.Info("access box contract is not registered; contract access keys are disabled", zap.String("endpoint", endpoint))
+				return result, nil
+			}
+			log.Info("couldn't resolve access box contract", zap.String("endpoint", endpoint), zap.Error(err))
+			continue
+		}
+		result.AccessBoxContractReader = rpcaccessbox.NewReader(inv, accessBoxContract)
 
 		return result, nil
 	}
 
 	return result, errors.New("could not initialize RPC client")
+}
+
+func isAccessBoxNNSAbsent(err error) bool {
+	return errors.Is(err, rpcNNS.ErrDomainNotFound) || errors.Is(err, rpcNNS.ErrRecordNotFound)
 }

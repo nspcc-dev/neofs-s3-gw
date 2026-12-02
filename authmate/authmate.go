@@ -304,7 +304,7 @@ func (a *Agent) ObtainSecret(ctx context.Context, options *ObtainSecretOptions) 
 		return nil, fmt.Errorf("failed to parse secret address: %w", err)
 	}
 
-	box, err := bearerCreds.GetBox(ctx, addr)
+	box, err := bearerCreds.GetBox(ctx, accessbox.NewLegacyAccessKeyID(addr))
 	if err != nil {
 		return nil, fmt.Errorf("failed to get tokens: %w", err)
 	}

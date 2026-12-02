@@ -18,17 +18,66 @@ func TestAccessBoxCacheType(t *testing.T) {
 	cache := NewAccessBoxCache(DefaultAccessBoxConfig(logger))
 
 	addr := oidtest.Address()
+	key := LegacyAccessBoxCacheKey(addr)
 	box := &accessbox.Box{}
 
-	err := cache.Put(addr, box)
+	err := cache.Put(key, box)
 	require.NoError(t, err)
-	val := cache.Get(addr)
+	val := cache.Get(key)
 	require.Equal(t, box, val)
 	require.Equal(t, 0, observedLog.Len())
 
-	err = cache.cache.Set(addr, "tmp")
+	err = cache.cache.Set(key, "tmp")
 	require.NoError(t, err)
-	assertInvalidCacheEntry(t, cache.Get(addr), observedLog)
+	assertInvalidCacheEntry(t, cache.Get(key), observedLog)
+}
+
+func TestAccessBoxCacheSourceAwareKeys(t *testing.T) {
+	cache := NewAccessBoxCache(DefaultAccessBoxConfig(zap.NewNop()))
+
+	legacyKey := LegacyAccessBoxCacheKey(oidtest.Address())
+	contractKey := ContractAccessBoxCacheKey([]byte(legacyKey.value))
+	legacyBox := &accessbox.Box{}
+	contractBox := &accessbox.Box{Namespace: "contract"}
+
+	require.NoError(t, cache.Put(legacyKey, legacyBox))
+	require.NoError(t, cache.Put(contractKey, contractBox))
+	require.Same(t, legacyBox, cache.Get(legacyKey))
+	require.Same(t, contractBox, cache.Get(contractKey))
+}
+
+func TestAccessBoxCachePutUntilExpired(t *testing.T) {
+	cache := NewAccessBoxCache(DefaultAccessBoxConfig(zap.NewNop()))
+	key := ContractAccessBoxCacheKey([]byte("contract ID"))
+
+	require.NoError(t, cache.PutUntil(key, &accessbox.Box{}, time.Now().Add(-time.Second)))
+	require.Nil(t, cache.Get(key))
+}
+
+func TestAccessBoxCachePutUntilCapsConfiguredLifetime(t *testing.T) {
+	cache := NewAccessBoxCache(&Config{
+		Size:     DefaultAccessBoxCacheSize,
+		Lifetime: 100 * time.Millisecond,
+		Logger:   zap.NewNop(),
+	})
+	key := ContractAccessBoxCacheKey([]byte("contract ID"))
+
+	require.NoError(t, cache.PutUntil(key, &accessbox.Box{}, time.Now().Add(time.Hour)))
+	require.NotNil(t, cache.Get(key))
+	require.Eventually(t, func() bool { return cache.Get(key) == nil }, time.Second, 20*time.Millisecond)
+}
+
+func TestAccessBoxCachePutUntilCapsAtContractExpiry(t *testing.T) {
+	cache := NewAccessBoxCache(&Config{
+		Size:     DefaultAccessBoxCacheSize,
+		Lifetime: time.Hour,
+		Logger:   zap.NewNop(),
+	})
+	key := ContractAccessBoxCacheKey([]byte("contract ID"))
+
+	require.NoError(t, cache.PutUntil(key, &accessbox.Box{}, time.Now().Add(100*time.Millisecond)))
+	require.NotNil(t, cache.Get(key))
+	require.Eventually(t, func() bool { return cache.Get(key) == nil }, time.Second, 20*time.Millisecond)
 }
 
 func TestBucketsCacheType(t *testing.T) {

@@ -6,6 +6,7 @@ This document outlines major changes between releases.
 
 ### Added
 - Support for `STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` uploads (#1399)
+- Read S3 access boxes from the `accessbox.neofs` contract (#1366)
 
 ### Changed
 - Presigned URLs dated up to 15 minutes ahead of the gateway clock are accepted (#1409)
