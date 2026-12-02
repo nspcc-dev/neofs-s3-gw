@@ -6,15 +6,15 @@ import (
 
 	"github.com/bluele/gcache"
 	"github.com/nspcc-dev/neofs-s3-gw/creds/accessbox"
-	oid "github.com/nspcc-dev/neofs-sdk-go/object/id"
 	"go.uber.org/zap"
 )
 
 type (
-	// AccessBoxCache stores an access box by its address.
+	// AccessBoxCache stores an access box by its key.
 	AccessBoxCache struct {
-		logger *zap.Logger
-		cache  gcache.Cache
+		logger   *zap.Logger
+		cache    gcache.Cache
+		lifetime time.Duration
 	}
 
 	// Config stores expiration params for cache.
@@ -45,12 +45,12 @@ func DefaultAccessBoxConfig(logger *zap.Logger) *Config {
 func NewAccessBoxCache(config *Config) *AccessBoxCache {
 	gc := gcache.New(config.Size).LRU().Expiration(config.Lifetime).Build()
 
-	return &AccessBoxCache{cache: gc, logger: config.Logger}
+	return &AccessBoxCache{cache: gc, logger: config.Logger, lifetime: config.Lifetime}
 }
 
 // Get returns a cached object.
-func (o *AccessBoxCache) Get(address oid.Address) *accessbox.Box {
-	entry, err := o.cache.Get(address)
+func (o *AccessBoxCache) Get(key string) *accessbox.Box {
+	entry, err := o.cache.Get(key)
 	if err != nil {
 		return nil
 	}
@@ -66,6 +66,18 @@ func (o *AccessBoxCache) Get(address oid.Address) *accessbox.Box {
 }
 
 // Put stores an object to cache.
-func (o *AccessBoxCache) Put(address oid.Address, box *accessbox.Box) error {
-	return o.cache.Set(address, box)
+func (o *AccessBoxCache) Put(key string, box *accessbox.Box) error {
+	return o.cache.Set(key, box)
+}
+
+// PutUntil stores an object in cache no later than until. It is useful for
+// entries whose source has a fixed expiry, such as Access Box contract records.
+// An already expired entry is deliberately not cached.
+func (o *AccessBoxCache) PutUntil(key string, box *accessbox.Box, until time.Time) error {
+	lifetime := min(time.Until(until), o.lifetime)
+	if lifetime <= 0 {
+		return nil
+	}
+
+	return o.cache.SetWithExpire(key, box, lifetime)
 }

@@ -13,6 +13,7 @@ require (
 	github.com/labstack/echo/v4 v4.16.6
 	github.com/minio/crc64nvme v1.1.1
 	github.com/minio/sio v0.5.1
+	github.com/mr-tron/base58 v1.3.0
 	github.com/nats-io/nats.go v1.56.0
 	github.com/nspcc-dev/neo-go v0.124.0
 	github.com/nspcc-dev/neofs-contract v0.29.0
@@ -48,7 +49,6 @@ require (
 	github.com/labstack/gommon v0.5.0 // indirect
 	github.com/mattn/go-colorable v0.1.15 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
-	github.com/mr-tron/base58 v1.3.0 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/nats-io/nkeys v0.4.16 // indirect
 	github.com/nats-io/nuid v1.0.1 // indirect

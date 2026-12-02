@@ -26,7 +26,6 @@ import (
 	"github.com/nspcc-dev/neofs-s3-gw/creds/accessbox"
 	"github.com/nspcc-dev/neofs-s3-gw/creds/tokens"
 	"github.com/nspcc-dev/neofs-s3-gw/internal/limits"
-	oid "github.com/nspcc-dev/neofs-sdk-go/object/id"
 	"github.com/nspcc-dev/neofs-sdk-go/session/v2"
 )
 
@@ -48,7 +47,7 @@ type (
 	center struct {
 		postReg                    *RegexpSubmatcher
 		cli                        tokens.Credentials
-		allowedAccessKeyIDPrefixes []string // empty slice means all access key ids are allowed
+		allowedAccessKeyIDPrefixes []string // limits legacy CID0OID IDs; contract IDs are always allowed
 		namespace                  string
 	}
 
@@ -64,6 +63,7 @@ type (
 		IsPresigned  bool
 		Expiration   time.Duration
 		PayloadHash  string
+		accessBoxID  accessbox.AccessKeyID
 	}
 
 	// payloadHashReader fails the last read if the body does not match the
@@ -119,9 +119,9 @@ func (p prs) Seek(_ int64, _ int) (int64, error) {
 var _ io.ReadSeeker = prs(0)
 
 // New creates an instance of AuthCenter.
-func New(neoFS tokens.NeoFS, key *keys.PrivateKey, prefixes []string, namespace string, config *cache.Config, resolver session.NNSResolver) Center {
+func New(neoFS tokens.NeoFS, key *keys.PrivateKey, prefixes []string, namespace string, config *cache.Config, resolver session.NNSResolver, contract tokens.AccessBoxContractReader) Center {
 	return &center{
-		cli:                        tokens.New(neoFS, key, config, resolver),
+		cli:                        tokens.New(neoFS, key, config, resolver, contract),
 		postReg:                    NewRegexpMatcher(postPolicyCredentialRegexp),
 		allowedAccessKeyIDPrefixes: prefixes,
 		namespace:                  namespace,
@@ -179,8 +179,8 @@ func (c *center) parseAuthHeader(header, amzContentSha256Header string) (*authHe
 		return nil, s3errors.GetAPIError(s3errors.ErrCredMalformed)
 	}
 
-	// <cid>0<oid>, both Base58 encoded, so the delimiter is the only zero.
-	if strings.Count(accessKeyID, "0") != 1 {
+	accessBoxID, err := accessbox.ParseAccessKeyID(accessKeyID)
+	if err != nil {
 		return nil, s3errors.GetAPIError(s3errors.ErrInvalidAccessKeyID)
 	}
 
@@ -192,15 +192,8 @@ func (c *center) parseAuthHeader(header, amzContentSha256Header string) (*authHe
 		SignedFields: strings.Split(signedHeaders, ";"),
 		Date:         date,
 		PayloadHash:  amzContentSha256Header,
+		accessBoxID:  accessBoxID,
 	}, nil
-}
-
-func (a *authHeader) getAddress() (oid.Address, error) {
-	addr, err := oid.DecodeAddressString(strings.ReplaceAll(a.AccessKeyID, "0", "/"))
-	if err != nil {
-		return addr, s3errors.GetAPIError(s3errors.ErrInvalidAccessKeyID)
-	}
-	return addr, nil
 }
 
 func (c *center) Authenticate(r *http.Request) (*Box, error) {
@@ -292,16 +285,19 @@ func (c *center) Authenticate(r *http.Request) (*Box, error) {
 		}
 	}
 
-	if err := c.checkAccessKeyID(authHdr.AccessKeyID); err != nil {
+	_, isLegacyAccessBoxID := authHdr.accessBoxID.LegacyAddress()
+	if !isLegacyAccessBoxID && !authHdr.accessBoxID.IsContractBased() {
+		authHdr.accessBoxID, err = accessbox.ParseAccessKeyID(authHdr.AccessKeyID)
+		if err != nil {
+			return nil, s3errors.GetAPIError(s3errors.ErrInvalidAccessKeyID)
+		}
+	}
+
+	if err := c.checkAccessKeyID(authHdr.AccessKeyID, authHdr.accessBoxID); err != nil {
 		return nil, err
 	}
 
-	addr, err := authHdr.getAddress()
-	if err != nil {
-		return nil, err
-	}
-
-	box, err := c.getBox(r.Context(), addr)
+	box, err := c.getBox(r.Context(), authHdr.accessBoxID)
 	if err != nil {
 		return nil, err
 	}
@@ -375,7 +371,11 @@ func (c *center) Authenticate(r *http.Request) (*Box, error) {
 	return result, nil
 }
 
-func (c center) checkAccessKeyID(accessKeyID string) error {
+func (c center) checkAccessKeyID(accessKeyID string, id accessbox.AccessKeyID) error {
+	if id.IsContractBased() {
+		return nil
+	}
+
 	if len(c.allowedAccessKeyIDPrefixes) == 0 {
 		return nil
 	}
@@ -389,13 +389,14 @@ func (c center) checkAccessKeyID(accessKeyID string) error {
 	return s3errors.GetAPIError(s3errors.ErrAccessDenied)
 }
 
-// getBox fetches the access box. Access is denied only if the box itself is
-// invalid, any other failure is an internal error.
-func (c *center) getBox(ctx context.Context, addr oid.Address) (*accessbox.Box, error) {
-	box, err := c.cli.GetBox(ctx, addr)
+// getBox fetches the access box. Access is denied if the box is invalid or
+// contract-backed boxes are unavailable, while other failures are internal
+// errors.
+func (c *center) getBox(ctx context.Context, id accessbox.AccessKeyID) (*accessbox.Box, error) {
+	box, err := c.cli.GetBox(ctx, id)
 	if err != nil {
 		var code = s3errors.ErrInternalError
-		if errors.Is(err, tokens.ErrInvalidAccessBox) {
+		if errors.Is(err, tokens.ErrInvalidAccessBox) || errors.Is(err, tokens.ErrAccessBoxContractUnavailable) {
 			code = s3errors.ErrAccessDenied
 		}
 
@@ -442,12 +443,17 @@ func (c *center) checkFormData(r *http.Request) (*Box, error) {
 		return nil, fmt.Errorf("parse x-amz-date field: %w: %w", err, s3errors.GetAPIError(s3errors.ErrMalformedDate))
 	}
 
-	addr, err := oid.DecodeAddressString(strings.ReplaceAll(submatches["access_key_id"], "0", "/"))
+	accessKeyID := submatches["access_key_id"]
+	id, err := accessbox.ParseAccessKeyID(accessKeyID)
 	if err != nil {
 		return nil, s3errors.GetAPIError(s3errors.ErrInvalidAccessKeyID)
 	}
 
-	box, err := c.getBox(r.Context(), addr)
+	if err = c.checkAccessKeyID(accessKeyID, id); err != nil {
+		return nil, err
+	}
+
+	box, err := c.getBox(r.Context(), id)
 	if err != nil {
 		return nil, err
 	}

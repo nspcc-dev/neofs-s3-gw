@@ -247,7 +247,7 @@ func (a *Agent) IssueSecret(ctx context.Context, w io.Writer, options *IssueSecr
 		zap.Stringer("owner_tkn", idOwner))
 
 	addr, err := tokens.
-		New(a.neoFS, nil, cache.DefaultAccessBoxConfig(a.log), contracts.NewNoOpNNSResolver()).
+		New(a.neoFS, nil, cache.DefaultAccessBoxConfig(a.log), contracts.NewNoOpNNSResolver(), nil).
 		Put(ctx, id, idOwner, box, lifetime.ExpireAt, options.GatesPublicKeys...)
 	if err != nil {
 		return fmt.Errorf("failed to put bearer token: %w", err)
@@ -297,14 +297,15 @@ func (a *Agent) ObtainSecret(ctx context.Context, options *ObtainSecretOptions) 
 		return nil, fmt.Errorf("resolve contracts failed: %w", err)
 	}
 
-	bearerCreds := tokens.New(a.neoFS, options.GatePrivateKey, cache.DefaultAccessBoxConfig(a.log), contracts.NewNNSResolver(resolvedContracts.NNSContractReader))
+	bearerCreds := tokens.New(a.neoFS, options.GatePrivateKey, cache.DefaultAccessBoxConfig(a.log),
+		contracts.NewNNSResolver(resolvedContracts.NNSContractReader), nil)
 
 	addr, err := oid.DecodeAddressString(options.SecretAddress)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse secret address: %w", err)
 	}
 
-	box, err := bearerCreds.GetBox(ctx, addr)
+	box, err := bearerCreds.GetBox(ctx, accessbox.NewLegacyAccessKeyID(addr))
 	if err != nil {
 		return nil, fmt.Errorf("failed to get tokens: %w", err)
 	}

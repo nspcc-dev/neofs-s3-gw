@@ -169,6 +169,7 @@ func newApp(ctx context.Context, log *Logger, v *viper.Viper) *App {
 		v.GetString(cfgNamespace),
 		getAccessBoxCacheConfig(v, log.logger),
 		contracts.NewNNSResolver(resolvedContracts.NNSContractReader),
+		resolvedContracts.AccessBoxContractReader,
 	)
 
 	app := &App{

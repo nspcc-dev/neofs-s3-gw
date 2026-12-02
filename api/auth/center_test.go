@@ -23,17 +23,31 @@ import (
 
 	v4amz "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/mr-tron/base58"
 	v4 "github.com/nspcc-dev/neofs-s3-gw/api/auth/signer/v4"
 	"github.com/nspcc-dev/neofs-s3-gw/api/s3errors"
 	"github.com/nspcc-dev/neofs-s3-gw/creds/accessbox"
 	"github.com/nspcc-dev/neofs-s3-gw/creds/tokens"
-	oid "github.com/nspcc-dev/neofs-sdk-go/object/id"
 	oidtest "github.com/nspcc-dev/neofs-sdk-go/object/id/test"
 	"github.com/stretchr/testify/require"
 )
 
 func TestAuthHeaderParse(t *testing.T) {
-	defaultHeader := "AWS4-HMAC-SHA256 Credential=oid0cid/20210809/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=2811ccb9e242f41426738fb1f"
+	legacyAddress := oidtest.Address()
+	legacyAccessKeyID := strings.ReplaceAll(legacyAddress.String(), "/", "0")
+	legacyID := accessbox.NewLegacyAccessKeyID(legacyAddress)
+	defaultHeader := "AWS4-HMAC-SHA256 Credential=" + legacyAccessKeyID + "/20210809/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=2811ccb9e242f41426738fb1f"
+	expected := func(region string) *authHeader {
+		return &authHeader{
+			AccessKeyID:  legacyAccessKeyID,
+			Service:      "s3",
+			Region:       region,
+			SignatureV4:  "2811ccb9e242f41426738fb1f",
+			SignedFields: []string{"host", "x-amz-content-sha256", "x-amz-date"},
+			Date:         "20210809",
+			accessBoxID:  legacyID,
+		}
+	}
 
 	center := &center{}
 
@@ -43,16 +57,9 @@ func TestAuthHeaderParse(t *testing.T) {
 		expected *authHeader
 	}{
 		{
-			header: defaultHeader,
-			err:    nil,
-			expected: &authHeader{
-				AccessKeyID:  "oid0cid",
-				Service:      "s3",
-				Region:       "us-east-1",
-				SignatureV4:  "2811ccb9e242f41426738fb1f",
-				SignedFields: []string{"host", "x-amz-content-sha256", "x-amz-date"},
-				Date:         "20210809",
-			},
+			header:   defaultHeader,
+			err:      nil,
+			expected: expected("us-east-1"),
 		},
 		{
 			header:   strings.ReplaceAll(defaultHeader, "Signature=2811ccb9e242f41426738fb1f", ""),
@@ -60,33 +67,19 @@ func TestAuthHeaderParse(t *testing.T) {
 			expected: nil,
 		},
 		{
-			header:   strings.ReplaceAll(defaultHeader, "oid0cid", "oidcid"),
+			header:   strings.ReplaceAll(defaultHeader, legacyAccessKeyID, "oidcid"),
 			err:      s3errors.GetAPIError(s3errors.ErrInvalidAccessKeyID),
 			expected: nil,
 		},
 		{
-			header: strings.ReplaceAll(defaultHeader, ", ", ","),
-			err:    nil,
-			expected: &authHeader{
-				AccessKeyID:  "oid0cid",
-				Service:      "s3",
-				Region:       "us-east-1",
-				SignatureV4:  "2811ccb9e242f41426738fb1f",
-				SignedFields: []string{"host", "x-amz-content-sha256", "x-amz-date"},
-				Date:         "20210809",
-			},
+			header:   strings.ReplaceAll(defaultHeader, ", ", ","),
+			err:      nil,
+			expected: expected("us-east-1"),
 		},
 		{
-			header: strings.ReplaceAll(defaultHeader, "us-east-1", ""),
-			err:    nil,
-			expected: &authHeader{
-				AccessKeyID:  "oid0cid",
-				Service:      "s3",
-				Region:       "",
-				SignatureV4:  "2811ccb9e242f41426738fb1f",
-				SignedFields: []string{"host", "x-amz-content-sha256", "x-amz-date"},
-				Date:         "20210809",
-			},
+			header:   strings.ReplaceAll(defaultHeader, "us-east-1", ""),
+			err:      nil,
+			expected: expected(""),
 		},
 		{
 			header:   strings.ReplaceAll(defaultHeader, "aws4_request", "aws4"),
@@ -99,16 +92,9 @@ func TestAuthHeaderParse(t *testing.T) {
 			expected: nil,
 		},
 		{
-			header: "aws4-hmac-sha256 signature=2811ccb9e242f41426738fb1f, credential=oid0cid/20210809/us-east-1/s3/aws4_request, SignedHeaders=\"host;x-amz-content-sha256;x-amz-date\"",
-			err:    nil,
-			expected: &authHeader{
-				AccessKeyID:  "oid0cid",
-				Service:      "s3",
-				Region:       "us-east-1",
-				SignatureV4:  "2811ccb9e242f41426738fb1f",
-				SignedFields: []string{"host", "x-amz-content-sha256", "x-amz-date"},
-				Date:         "20210809",
-			},
+			header:   "aws4-hmac-sha256 signature=2811ccb9e242f41426738fb1f, credential=" + legacyAccessKeyID + "/20210809/us-east-1/s3/aws4_request, SignedHeaders=\"host;x-amz-content-sha256;x-amz-date\"",
+			err:      nil,
+			expected: expected("us-east-1"),
 		},
 		{
 			header:   defaultHeader + ", Signature=2811ccb9e242f41426738fb1f",
@@ -134,43 +120,6 @@ func TestAuthHeaderParse(t *testing.T) {
 		authHeader, err := center.parseAuthHeader(tc.header, "")
 		require.Equal(t, tc.err, err, tc.header)
 		require.Equal(t, tc.expected, authHeader, tc.header)
-	}
-}
-
-func TestAuthHeaderGetAddress(t *testing.T) {
-	defaulErr := s3errors.GetAPIError(s3errors.ErrInvalidAccessKeyID)
-
-	for _, tc := range []struct {
-		authHeader *authHeader
-		err        error
-	}{
-		{
-			authHeader: &authHeader{
-				AccessKeyID: "vWqF8cMDRbJcvnPLALoQGnABPPhw8NyYMcGsfDPfZJM0HrgjonN8CgFvCZ3kh9BUXw4W2tJ5E7EAGhueSF122HB",
-			},
-			err: nil,
-		},
-		{
-			authHeader: &authHeader{
-				AccessKeyID: "vWqF8cMDRbJcvnPLALoQGnABPPhw8NyYMcGsfDPfZJMHrgjonN8CgFvCZ3kh9BUXw4W2tJ5E7EAGhueSF122HB",
-			},
-			err: defaulErr,
-		},
-		{
-			authHeader: &authHeader{
-				AccessKeyID: "oid0cid",
-			},
-			err: defaulErr,
-		},
-		{
-			authHeader: &authHeader{
-				AccessKeyID: "oidcid",
-			},
-			err: defaulErr,
-		},
-	} {
-		_, err := tc.authHeader.getAddress()
-		require.Equal(t, tc.err, err, tc.authHeader.AccessKeyID)
 	}
 }
 
@@ -830,12 +779,14 @@ type boxStub struct {
 	box   *accessbox.Box
 	err   error
 	calls int
+	ids   []accessbox.AccessKeyID
 }
 
 var errBoxStub = errors.New("box stub")
 
-func (s *boxStub) GetBox(context.Context, oid.Address) (*accessbox.Box, error) {
+func (s *boxStub) GetBox(_ context.Context, id accessbox.AccessKeyID) (*accessbox.Box, error) {
 	s.calls++
+	s.ids = append(s.ids, id)
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -889,6 +840,115 @@ func TestAuthenticateGetBoxError(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestAuthenticateUnavailableContractAccessBox(t *testing.T) {
+	contractID := []byte("0123456789abcdef")
+	accessKeyID := base58.Encode(contractID)
+	date := time.Now().UTC()
+	c := &center{
+		cli:     &boxStub{err: tokens.ErrAccessBoxContractUnavailable},
+		postReg: NewRegexpMatcher(postPolicyCredentialRegexp),
+	}
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Header.Set(AmzDate, date.Format(timeFormatISO8601))
+	r.Header.Set(AuthorizationHdr, "AWS4-HMAC-SHA256 Credential="+accessKeyID+"/"+date.Format("20060102")+
+		"/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=00")
+
+	_, err := c.Authenticate(r)
+	require.ErrorIs(t, err, tokens.ErrAccessBoxContractUnavailable)
+	require.ErrorIs(t, err, s3errors.GetAPIError(s3errors.ErrAccessDenied))
+
+	stub := c.cli.(*boxStub)
+	require.Len(t, stub.ids, 1)
+	require.True(t, stub.ids[0].IsContractBased())
+	got, ok := stub.ids[0].ContractID()
+	require.True(t, ok)
+	require.Equal(t, contractID, got)
+}
+
+func TestContractAccessKeyIDRoutesAllAuthForms(t *testing.T) {
+	contractID := []byte("0123456789abcdef")
+	accessKeyID := base58.Encode(contractID)
+
+	newCenter := func() (*center, *boxStub) {
+		cli := &boxStub{}
+		return &center{
+			cli:                        cli,
+			postReg:                    NewRegexpMatcher(postPolicyCredentialRegexp),
+			allowedAccessKeyIDPrefixes: []string{"legacy-prefix-only"},
+		}, cli
+	}
+	assertContractRoute := func(t *testing.T, cli *boxStub, err error) {
+		t.Helper()
+		require.ErrorIs(t, err, errBoxStub)
+		require.ErrorIs(t, err, s3errors.GetAPIError(s3errors.ErrInternalError))
+		require.Len(t, cli.ids, 1)
+		require.True(t, cli.ids[0].IsContractBased())
+		got, ok := cli.ids[0].ContractID()
+		require.True(t, ok)
+		require.Equal(t, contractID, got)
+	}
+
+	t.Run("authorization header", func(t *testing.T) {
+		c, cli := newCenter()
+		date := time.Now().UTC()
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set(AmzDate, date.Format(timeFormatISO8601))
+		r.Header.Set(AuthorizationHdr, "AWS4-HMAC-SHA256 Credential="+accessKeyID+"/"+date.Format("20060102")+
+			"/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=00")
+
+		_, err := c.Authenticate(r)
+		assertContractRoute(t, cli, err)
+	})
+
+	t.Run("presigned query", func(t *testing.T) {
+		c, cli := newCenter()
+		date := time.Now().UTC()
+		query := url.Values{
+			AmzAlgorithm:     {"AWS4-HMAC-SHA256"},
+			AmzCredential:    {accessKeyID + "/" + date.Format("20060102") + "/us-east-1/s3/aws4_request"},
+			AmzDate:          {date.Format(timeFormatISO8601)},
+			AmzExpires:       {"600"},
+			AmzSignedHeaders: {"host"},
+			AmzSignature:     {"00"},
+		}
+		r := httptest.NewRequest(http.MethodGet, "/?"+query.Encode(), nil)
+
+		_, err := c.Authenticate(r)
+		assertContractRoute(t, cli, err)
+	})
+
+	t.Run("multipart form", func(t *testing.T) {
+		c, cli := newCenter()
+		var body bytes.Buffer
+		form := multipart.NewWriter(&body)
+		require.NoError(t, form.WriteField("policy", "e30="))
+		require.NoError(t, form.WriteField("x-amz-signature", "00"))
+		require.NoError(t, form.WriteField("x-amz-credential", accessKeyID+"/20151229/us-east-1/s3/aws4_request"))
+		require.NoError(t, form.WriteField("x-amz-date", "20151229T000000Z"))
+		require.NoError(t, form.Close())
+
+		r := httptest.NewRequest(http.MethodPost, "/bucket", &body)
+		r.Header.Set(ContentTypeHdr, form.FormDataContentType())
+
+		_, err := c.Authenticate(r)
+		assertContractRoute(t, cli, err)
+	})
+
+	t.Run("legacy key remains subject to prefix filtering", func(t *testing.T) {
+		c, cli := newCenter()
+		date := time.Now().UTC()
+		legacyAccessKeyID := strings.ReplaceAll(oidtest.Address().String(), "/", "0")
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set(AmzDate, date.Format(timeFormatISO8601))
+		r.Header.Set(AuthorizationHdr, "AWS4-HMAC-SHA256 Credential="+legacyAccessKeyID+"/"+date.Format("20060102")+
+			"/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=00")
+
+		_, err := c.Authenticate(r)
+		require.ErrorIs(t, err, s3errors.GetAPIError(s3errors.ErrAccessDenied))
+		require.Zero(t, cli.calls)
+	})
 }
 
 func TestAuthenticateClockSkew(t *testing.T) {

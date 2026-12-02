@@ -12,6 +12,10 @@ import (
 )
 
 const (
+	// S3ContractCategory identifies S3 Gateway access boxes in the generic
+	// Access Box contract.
+	S3ContractCategory = "s3"
+
 	// S3ContractEntryCurrentVersion is the current S3 Gateway contract-entry
 	// wire-format version.
 	S3ContractEntryCurrentVersion uint32 = 1

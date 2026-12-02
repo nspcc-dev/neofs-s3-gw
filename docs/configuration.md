@@ -72,6 +72,10 @@ Use `-r` or `--fschain.endpoints` to configure a single FS-chain RPC endpoint:
 $ neofs-s3-gw -r http://morph-chain.neofs.devenv:30333/
 ```
 
+When `accessbox.neofs` is registered, the gateway resolves it during startup
+and accepts contract-based access keys. Its absence does not prevent the
+gateway from serving legacy object-backed access keys.
+
 To configure multiple endpoints, use the YAML or environment-variable forms
 described below.
 
@@ -204,7 +208,7 @@ namespace: ""
 | `peers_from_netmap`              | `bool`     |               | `false`       | Take NeoFS node addresses from the network map instead of the `peers` list, see the [`peers` section](#peers-section).                    |
 | `max_clients_count`              | `int`      |               | `100`         | Limits for processing of clients' requests.                                                                                               |
 | `max_clients_deadline`           | `duration` |               | `30s`         | Deadline after which the gate sends error `RequestTimeout` to a client.                                                                   |
-| `allowed_access_key_id_prefixes` | `[]string` |               |               | List of allowed `AccessKeyID` prefixes which S3 GW serve. If the parameter is omitted, all `AccessKeyID` will be accepted.                |
+| `allowed_access_key_id_prefixes` | `[]string` |               |               | List of allowed legacy `CID0OID` access-key-ID prefixes. Contract-based Base58 IDs intentionally bypass this filter; it is not an issuer or owner allowlist. If omitted, all legacy IDs are accepted. |
 | `namespace`                      | `string`   |               |               | Bind the gateway to a single namespace. When set, every request's AccessBox namespace must match this value.. Empty disables the binding. |
 
 ### `fschain` section
@@ -395,7 +399,7 @@ cache:
 | `names`         | [Cache config](#cache-subsection) | `lifetime: 0s`<br>`size: 10000`   | Cache of current version lookups by object name (object ID, tags and lock info) used by GET and HEAD. Zero `lifetime` disables it, which is the default: the cache doesn't see changes made through other gateway instances and speeds up only requests for very small objects. |
 | `buckets`       | [Cache config](#cache-subsection) | `lifetime: 60s`<br>`size: 1000`   | Cache which contains mapping of bucket name to bucket info.                            |
 | `system`        | [Cache config](#cache-subsection) | `lifetime: 5m`<br>`size: 10000`   | Cache for system objects in a bucket: bucket settings, notification configuration etc. |
-| `accessbox`     | [Cache config](#cache-subsection) | `lifetime: 10m`<br>`size: 100`    | Cache which stores access box with tokens by its address.                              |
+| `accessbox`     | [Cache config](#cache-subsection) | `lifetime: 10m`<br>`size: 100`    | Cache of decoded access boxes. Contract-backed entries are never retained past their expiry. A cached entry can keep a box affected by `Revoke`, `RevokeOwner`, or `Remove` usable until it expires. |
 | `accesscontrol` | [Cache config](#cache-subsection) | `lifetime: 1m`<br>`size: 100000`  | Cache which stores owner to cache operation mapping.                                   |
 
 #### `cache` subsection
