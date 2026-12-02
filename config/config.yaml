@@ -126,7 +126,7 @@ placement_policy:
   # will put the container with default policy.
   default: REP 3
   # Region to placement policy mapping json file.
-  # Path to container policy mapping. The same as '--container-policy' flag for authmate
+  # Path to container policy mapping.
   region_mapping: /path/to/container/policy.json
   locations:
     REP-1: "REP 1"

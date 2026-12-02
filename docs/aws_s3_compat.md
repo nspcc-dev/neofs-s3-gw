@@ -185,8 +185,10 @@ In some cases `ListObjectVersions` may return fewer elements than `max-keys` req
 
 * `CreateBucket` method allows you to select a placement policy using the `LocationConstraint` parameter in the AWS CLI. The policy name should be passed as a value.
   * Policies mapping can be defined via:
-    * [Authmate](./authmate.md#containers-policy) during bucket creation. These policies are available only for generated credentials.
     * [Gate configuration](./configuration.md#placement_policy-section). These policies are shared and available for all gate clients.
+  * New contract-backed Authmate credentials do not carry a per-credential
+    placement-policy mapping. The legacy `--container-policy` option is not
+    supported for them.
   * Example: aws s3api create-bucket --bucket $BUCKET --endpoint $S3HOST --create-bucket-configuration LocationConstraint=$POLICY_NAME
 
 ## Acceleration

@@ -19,7 +19,6 @@ import (
 	"github.com/nspcc-dev/neofs-s3-gw/api"
 	"github.com/nspcc-dev/neofs-s3-gw/api/layer"
 	"github.com/nspcc-dev/neofs-s3-gw/api/s3headers"
-	"github.com/nspcc-dev/neofs-s3-gw/authmate"
 	"github.com/nspcc-dev/neofs-s3-gw/creds/tokens"
 	"github.com/nspcc-dev/neofs-s3-gw/internal/limits"
 	"github.com/nspcc-dev/neofs-sdk-go/checksum"
@@ -629,30 +628,6 @@ type AuthmateNeoFS struct {
 // NewAuthmateNeoFS creates new AuthmateNeoFS using provided pool.Pool.
 func NewAuthmateNeoFS(neoFS layer.NeoFS) *AuthmateNeoFS {
 	return &AuthmateNeoFS{neoFS: neoFS}
-}
-
-// ContainerExists implements authmate.NeoFS interface method.
-func (x *AuthmateNeoFS) ContainerExists(ctx context.Context, idCnr cid.ID) error {
-	_, err := x.neoFS.Container(ctx, idCnr)
-	if err != nil {
-		return fmt.Errorf("get container via connection pool: %w", err)
-	}
-
-	return nil
-}
-
-// CreateContainer implements authmate.NeoFS interface method.
-func (x *AuthmateNeoFS) CreateContainer(ctx context.Context, prm authmate.PrmContainerCreate) (cid.ID, error) {
-	basicACL := acl.Private
-	// allow reading objects to OTHERS in order to provide read access to S3 gateways
-	basicACL.AllowOp(acl.OpObjectGet, acl.RoleOthers)
-
-	return x.neoFS.CreateContainer(ctx, layer.PrmContainerCreate{
-		Creator:  prm.Owner,
-		Policy:   layer.PlacementPolicy{Placement: prm.Policy, Version: layer.PlacementPolicyV1},
-		Name:     prm.FriendlyName,
-		BasicACL: basicACL,
-	}, eacl.Table{})
 }
 
 // ReadObject implements authmate.NeoFS interface method. It reads no more than

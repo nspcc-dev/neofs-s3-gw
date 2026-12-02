@@ -9,6 +9,7 @@ This document outlines major changes between releases.
 - Read S3 access boxes from the `accessbox.neofs` contract (#1366)
 
 ### Changed
+- `s3-authmate issue-secret` and `authmate.Agent.IssueSecret` now create credentials in the `accessbox.neofs` contract instead of a NeoFS auth container. The CLI requires an FS-chain RPC endpoint, no longer outputs `container_id`, and rejects auth-container and placement-policy options. `authmate.ObtainSecretOptions.SecretAddress` now accepts an S3 access-key ID (a legacy CID0OID or a raw Base58 contract ID). Legacy object-backed credentials remain readable (#1366)
 - Presigned URLs dated up to 15 minutes ahead of the gateway clock are accepted (#1409)
 - Bucket policy `Allow` for `s3:*` or `*` grants all operations instead of being ignored (#1413)
 - SSE-S3 and SSE-KMS requests are answered with 422 instead of storing the object unencrypted (#1431)

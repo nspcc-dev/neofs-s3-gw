@@ -8,32 +8,32 @@ user, but the user doesn't necessarily want to give his keys to the gateway.
 To solve this, we use NeoFS session tokens that are signed by the owner (NeoFS
 "user") giving a user-controlled set of abilities to a user-controlled set
 of gateways. However, tokens can't be used as AWS credentials directly.
-Therefore, they're stored in NeoFS as regular objects (also known as
-"authboxes" since a set of tokens can be packed into a single object),
-and access key ID is just an address of this object while secret is
-generated randomly.
+For newly issued credentials, they are stored in access boxes in the
+`accessbox.neofs` contract. An access key ID is the raw
+Base58 encoding of the contract-generated 16-byte access-box ID, while the
+secret is generated randomly.
 
 Since secret should be shared between user and gateway, but not accessible
 to others, it's not stored in plaintext. It's encrypted with a set of gateway
-keys. So, in order for a gateway to be able to successfully work with an
-appropriate session token, the authbox object needs to be stored in a container
-available for the gateway to read, and it needs to be encrypted with this
-gateway's key (among others potentially).
+keys. The contract stores a separate public opaque entry under each gateway
+public key. Anyone can read an entry from chain state, but only the matching
+gateway private key can decrypt it.
 
 1. [Issuance of a secret](#issuance-of-a-secret)
    1. [Generation of a wallet](#generation-of-a-wallet)
    2. [CLI parameters](#cli-parameters)
    3. [Session tokens](#session-tokens)
-   4. [Containers policy](#containers-policy)
 2. [Obtainment of a secret](#obtainment-of-a-secret-access-key)
 
 Credentials can also be issued over HTTP, see [the authmate service](authmatesrv.md).
+The service is not yet migrated and continues to produce legacy object-backed
+access-box data.
 
 ## Issuance of a secret
 
 To issue a secret means to create a set of session tokens (but it can be a single
-token as well if the set of gateways is limited) and put them as an object into
-a container on the NeoFS network.
+token as well if the set of gateways is limited) and write an access box to the
+`accessbox.neofs` contract.
 
 Gateway public keys are supposed to be known, if you're running a gateway
 of your own you can obtain them from wallets using NeoGo like this:
@@ -95,51 +95,56 @@ Confirm password >
 * `--wallet` is a path to a user's wallet `.json` file. You can provide a passphrase to decrypt
 a wallet via environment variable `AUTHMATE_WALLET_PASSPHRASE`, or you will be asked to enter a passphrase 
 interactively. You can also specify an account address to use from a wallet using the `--address` parameter.
-* `--peer` is an address of a NeoFS peer to connect to
+* `--rpc-endpoint` is an address of an FS-chain RPC endpoint. It is used to resolve
+  `accessbox.neofs` and submit the access-box transaction.
 * `--gate-public-key` is a public `secp256r1` 33-byte short key of a gate (use flags repeatedly for multiple gates). The tokens are encrypted
 by a set of gateway keys, so you need to pass them as well.
 
-Note: If you are using the NeoFS AIO container for development purposes, you should add the parameter 
-`--container-placement-policy "REP 1"` as the AIO service has only one node.
-
 You can issue a secret using the parameters above only. The tool will 
-1. create a new container  
-   1. without a friendly name
-   2. with ACL `0x3c8c8cce` -- all operations are forbidden for `OTHERS` and `BEARER` user groups, except for `GET` 
-   3. with policy `REP 2 IN X CBF 3 SELECT 2 FROM * AS X` 
-2. put bearer and session tokens with default rules (details in [Bearer tokens](#bearer-tokens) and 
-[Session tokens](#session-tokens))
+1. create signed session tokens with default rules (details in
+   [Session tokens](#session-tokens));
+2. submit an `accessbox.neofs` transaction that stores an encrypted entry for
+   every supplied gateway public key.
+
+The wallet signs and pays for this transaction, including any configured
+Access Box contract fee.
 
 E.g.:
 ```shell
 $ neofs-s3-authmate issue-secret --wallet user.wallet.json \
- --peer 192.168.130.71:8080 \
+ --rpc-endpoint http://192.168.130.71:30333 \
  --gate-public-key 025c2b1464fc14c8a1ecea7032c82bc9e6cfef2f0664915b56342d335b31fc6bd7\
  --gate-public-key 0317585fa8274f7afdf1fc5f2a2e7bece549d5175c4e5182e37924f30229aef967
  
  Enter password for user.wallet.json > 
  
 {
-  "access_key_id": "5g933dyLEkXbbAspouhPPTiyLZRg4axBW1axSPD87eVT0AiXsH4AjYy1iTJ4C1WExzjBrSobJsQFWEyKLREe5sQYM",
+  "access_key_id": "<base58-contract-access-box-id>",
   "secret_access_key": "438bbd8243060e1e1c9dd4821756914a6e872ce29bf203b68f81b140ac91231c",
-  "container_id":"5g933dyLEkXbbAspouhPPTiyLZRg4axBW1axSPD87eVT"
+  "wallet_public_key": "025c2b1464fc14c8a1ecea7032c82bc9e6cfef2f0664915b56342d335b31fc6bd7"
 }
 ```
 
 `access_key_id` and `secret_access_key` are AWS credentials that you can use with any S3 client.
 
-`access_key_id` consists of Base58 encoded containerID(cid) and objectID(oid) stored on the NeoFS network and containing
-the secret. Format of `access_key_id`: `%cid0%oid`, where 0(zero) is a delimiter.
+`access_key_id` is the raw Base58 encoding of the 16-byte ID generated by the
+Access Box contract. It has no prefix or delimiter, is 16 to 22 characters
+long, and must be used unchanged.
 
 **Optional parameters:**
-* `--container-id` - you can put the tokens into an existing container, but this way is ***not recommended***.
-* `--container-friendly-name` -- name of a container with tokens, by default container will not have a friendly name
-* `--container-placement-policy` -  placement policy of auth container to put the secret into. Default value is
-`REP 2 IN X CBF 3 SELECT 2 FROM * AS X`
-* `--lifetime`-- lifetime of tokens.  For example 50h30m (note: max time unit is an hour so to set a day you should use 
-24h). Default value is `720h` (30 days). It will be ceil rounded to the nearest amount of epoch
+* `--lifetime`-- lifetime of tokens. For example 50h30m (note: max time unit is an hour, so to set a day use `24h`).
+  It must be at least `1m30s`: 30 seconds account for clock skew and leave at
+  least one minute of usable lifetime. The maximum is `8760h` (one year), and
+  the default is `720h` (30 days).
+* `--namespace` -- namespace for bucket name resolution. It is stored in the
+  contract entry in plaintext, so do not put sensitive data in it.
 * `--aws-cli-credentials` - path to the aws cli credentials file, where authmate will write `access_key_id` and 
 `secret_access_key` to
+
+The legacy `--container-id`, `--container-friendly-name`,
+`--container-placement-policy`, and `--container-policy` flags remain visible
+only to report a clear error. New credentials cannot use them because they are
+stored in the Access Box contract rather than an auth container.
 
 ### Session tokens
 
@@ -150,7 +155,7 @@ There are two options:
 1. append `--session-tokens` parameter with your custom rules in json format (as a string or file path). E.g.:
 ```shell
 $ neofs-s3-authmate issue-secret --wallet user.wallet.json \
---peer 192.168.130.71:8080 \
+--rpc-endpoint http://192.168.130.71:30333 \
 --gate-public-key 025c2b1464fc14c8a1ecea7032c82bc9e6cfef2f0664915b56342d335b31fc6bd7 \
 --session-tokens session.json
 ```
@@ -216,22 +221,19 @@ object operation listed above for all containers
 
 ### Containers policy
 
-Rules for mapping of `LocationConstraint` ([aws spec](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucket.html#API_CreateBucket_RequestBody)) 
-to `PlacementPolicy` ([neofs spec](https://github.com/nspcc-dev/neofs-spec/blob/master/01-arch/02-policy.md)) 
-can be set via parameter `--container-policy` (json-string and file path allowed):
-```json
-{
-  "rep-3": "REP 3",
-  "complex": "REP 1 IN X CBF 1 SELECT 1 FROM * AS X",
-  "example-json-policy": "{\"replicas\":[{\"count\":3,\"selector\":\"SelASD0\"}],\"container_backup_factor\":3,\"selectors\":[{\"name\":\"SelASD0\",\"count\":3,\"filter\":\"*\"}],\"filters\":[]}"
-}
-```
+New contract-backed credentials do not carry a per-credential placement-policy
+mapping. The legacy `--container-policy` flag is retained only to report an
+error; configure shared mappings in the
+[gateway configuration](./configuration.md#placement_policy-section) instead.
 
 ## Obtainment of a secret access key
 
 You can get a secret access key associated with an access key ID by obtaining a
-secret stored on the NeoFS network. Here is an example of providing one password (for `wallet.json`) via env variable 
-and the other (for `gate-wallet.json`) interactively:
+secret from a contract-backed or legacy object-backed access box. New IDs are
+short raw Base58 contract IDs. Legacy `<container ID>0<object ID>` IDs remain
+accepted, so old credentials continue to work. Here is a legacy example of
+providing one password (for `wallet.json`) via an environment variable and the
+other (for `gate-wallet.json`) interactively:
 
 ```shell
 $ AUTHMATE_WALLET_PASSPHRASE=some-pwd \
@@ -246,3 +248,19 @@ Enter password for gate-wallet.json >
   "secret_access_key": "438bbd8243060e1e1c9dd4821756914a6e872ce29bf203b68f81b140ac91231c"
 }
 ```
+
+For a contract-backed credential, pass the short Base58 `access_key_id` from
+`issue-secret` exactly as it was printed; it is not converted to a legacy
+object-backed access-key ID. Contract-backed retrieval does not contact a
+NeoFS storage node, so it needs only the FS-chain RPC endpoint and the gateway
+wallet:
+
+```shell
+neofs-s3-authmate obtain-secret \
+  --rpc-endpoint http://192.168.130.71:30333 \
+  --gate-wallet gate-wallet.json \
+  --access-key-id <contract-access-key-id>
+```
+
+The primary `--wallet` and `--peer` options remain required for a legacy
+`<container ID>0<object ID>` access-key ID.
