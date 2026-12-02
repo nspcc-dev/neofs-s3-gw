@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"maps"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nspcc-dev/neofs-s3-gw/api"
 	"github.com/nspcc-dev/neofs-s3-gw/api/layer"
@@ -416,40 +418,159 @@ func TestUnsupportedSSE(t *testing.T) {
 		})
 	}
 
-	t.Run("post sse-c", func(t *testing.T) {
-		ssec := http.Header{
-			api.AmzServerSideEncryptionCustomerAlgorithm: {layer.AESEncryptionAlgorithm},
-			api.AmzServerSideEncryptionCustomerKey:       {aes256Key},
-			api.AmzServerSideEncryptionCustomerKeyMD5:    {aes256KeyMD5},
-		}
-
-		t.Run("form", func(t *testing.T) {
-			form := make(map[string][]string)
-			for key, values := range ssec {
-				form[strings.ToLower(key)] = values
-			}
-
-			w, r := postRequest(form)
-			hc.Handler().PostObject(w, r)
-			assertS3Error(t, w, unsupported)
-			assertNotStored(t)
-		})
-
-		t.Run("headers", func(t *testing.T) {
-			w, r := postRequest(make(map[string][]string))
-			for key, values := range ssec {
-				r.Header[http.CanonicalHeaderKey(key)] = values
-			}
-			hc.Handler().PostObject(w, r)
-			assertS3Error(t, w, unsupported)
-			assertNotStored(t)
-		})
-	})
-
 	t.Run("bucket key disabled", func(t *testing.T) {
 		w, r := prepareTestPayloadRequest(hc, bktName, objName, bytes.NewReader([]byte("content")))
 		r.Header.Set(api.AmzServerSideEncryptionBucketKeyEnabled, "false")
 		hc.Handler().PutObjectHandler(w, r)
 		assertStatus(t, w, http.StatusOK)
+	})
+}
+
+func TestPostObjectSSEC(t *testing.T) {
+	hc := prepareHandlerContext(t)
+
+	bktName := "bucket-post-sse-c"
+	bktInfo := createTestBucket(hc, bktName)
+
+	var (
+		algorithm = strings.ToLower(api.AmzServerSideEncryptionCustomerAlgorithm)
+		key       = strings.ToLower(api.AmzServerSideEncryptionCustomerKey)
+		keyMD5    = strings.ToLower(api.AmzServerSideEncryptionCustomerKeyMD5)
+	)
+
+	ssecForm := func() map[string][]string {
+		return map[string][]string{
+			algorithm: {layer.AESEncryptionAlgorithm},
+			key:       {aes256Key},
+			keyMD5:    {aes256KeyMD5},
+		}
+	}
+
+	postRequest := func(objName string, form map[string][]string) (*httptest.ResponseRecorder, *http.Request) {
+		form["key"] = []string{objName}
+		form["file"] = []string{"content"}
+
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, defaultURL, nil)
+		r.TLS = &tls.ConnectionState{}
+		r.MultipartForm = &multipart.Form{Value: form}
+		reqInfo := api.NewReqInfo(w, r, api.ObjectRequest{Bucket: bktName, Object: objName})
+
+		return w, r.WithContext(api.SetReqInfo(hc.Context(), reqInfo))
+	}
+
+	withPolicy := func(form map[string][]string, conditions ...string) map[string][]string {
+		policy := `{"expiration": "` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) +
+			`", "conditions": [{"bucket": "` + bktName + `"}, ["starts-with", "$key", ""]` +
+			strings.Join(append([]string{""}, conditions...), ", ") + `]}`
+		form["policy"] = []string{base64.StdEncoding.EncodeToString([]byte(policy))}
+		return form
+	}
+
+	assertEncrypted := func(t *testing.T, w *httptest.ResponseRecorder, objName string) {
+		assertStatus(t, w, http.StatusNoContent)
+		require.Equal(t, layer.AESEncryptionAlgorithm, w.Header().Get(api.AmzServerSideEncryptionCustomerAlgorithm))
+		require.Equal(t, aes256KeyMD5, w.Header().Get(api.AmzServerSideEncryptionCustomerKeyMD5))
+
+		objInfo, err := hc.Layer().GetObjectInfo(hc.Context(), &layer.HeadObjectParams{BktInfo: bktInfo, Object: objName})
+		require.NoError(t, err)
+		obj, err := hc.MockedPool().ReadObject(hc.Context(), layer.PrmObjectRead{Container: bktInfo.CID, Object: objInfo.ID})
+		require.NoError(t, err)
+		stored, err := io.ReadAll(obj.Payload)
+		require.NoError(t, err)
+		require.NotEqual(t, "content", string(stored))
+
+		content, _ := getEncryptedObject(t, hc, bktName, objName)
+		require.Equal(t, "content", string(content))
+
+		w, r := prepareTestRequest(hc, bktName, objName, nil)
+		hc.Handler().GetObjectHandler(w, r)
+		assertS3Error(t, w, s3errors.GetAPIError(s3errors.ErrBadRequest))
+	}
+
+	assertRejected := func(t *testing.T, w *httptest.ResponseRecorder, objName string, expected s3errors.Error) {
+		assertS3Error(t, w, expected)
+
+		_, err := hc.Layer().GetObjectInfo(hc.Context(), &layer.HeadObjectParams{BktInfo: bktInfo, Object: objName})
+		require.ErrorIs(t, err, s3errors.GetAPIError(s3errors.ErrNoSuchKey))
+	}
+
+	t.Run("form", func(t *testing.T) {
+		w, r := postRequest("form", ssecForm())
+		hc.Handler().PostObject(w, r)
+		assertEncrypted(t, w, "form")
+	})
+
+	t.Run("policy with sse-c conditions", func(t *testing.T) {
+		form := withPolicy(ssecForm(),
+			`{"`+algorithm+`": "AES256"}`,
+			`{"`+key+`": "`+aes256Key+`"}`,
+			`{"`+keyMD5+`": "`+aes256KeyMD5+`"}`)
+
+		w, r := postRequest("policy", form)
+		hc.Handler().PostObject(w, r)
+		assertEncrypted(t, w, "policy")
+	})
+
+	t.Run("policy without sse-c conditions", func(t *testing.T) {
+		w, r := postRequest("no-policy-conditions", withPolicy(ssecForm()))
+		hc.Handler().PostObject(w, r)
+		assertRejected(t, w, "no-policy-conditions", s3errors.GetAPIError(s3errors.ErrPostPolicyConditionInvalidFormat))
+	})
+
+	t.Run("headers", func(t *testing.T) {
+		for _, name := range []string{
+			api.AmzServerSideEncryptionCustomerAlgorithm,
+			api.AmzServerSideEncryptionCustomerKey,
+			api.AmzServerSideEncryptionCustomerKeyMD5,
+		} {
+			t.Run(name, func(t *testing.T) {
+				w, r := postRequest("headers", withPolicy(make(map[string][]string)))
+				setEncryptHeaders(r)
+				for _, other := range []string{algorithm, key, keyMD5} {
+					if !strings.EqualFold(other, name) {
+						r.Header.Del(other)
+					}
+				}
+				hc.Handler().PostObject(w, r)
+				assertRejected(t, w, "headers", s3errors.GetAPIError(s3errors.ErrInvalidArgument))
+			})
+		}
+	})
+
+	t.Run("partial parameters", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			omit     string
+			expected s3errors.ErrorCode
+		}{
+			{name: "no algorithm", omit: algorithm, expected: s3errors.ErrInvalidEncryptionAlgorithm},
+			{name: "no key", omit: key, expected: s3errors.ErrInvalidSSECustomerKey},
+			{name: "no key md5", omit: keyMD5, expected: s3errors.ErrSSECustomerKeyMD5Mismatch},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				form := ssecForm()
+				delete(form, tc.omit)
+
+				w, r := postRequest("partial", form)
+				hc.Handler().PostObject(w, r)
+				assertRejected(t, w, "partial", s3errors.GetAPIError(tc.expected))
+			})
+		}
+
+		t.Run("algorithm only", func(t *testing.T) {
+			w, r := postRequest("partial", map[string][]string{algorithm: {layer.AESEncryptionAlgorithm}})
+			hc.Handler().PostObject(w, r)
+			assertRejected(t, w, "partial", s3errors.GetAPIError(s3errors.ErrInvalidSSECustomerKey))
+		})
+	})
+
+	t.Run("key md5 mismatch", func(t *testing.T) {
+		form := ssecForm()
+		form[keyMD5] = []string{"AAAAAAAAAAAAAAAAAAAAAA=="}
+
+		w, r := postRequest("mismatch", form)
+		hc.Handler().PostObject(w, r)
+		assertRejected(t, w, "mismatch", s3errors.GetAPIError(s3errors.ErrSSECustomerKeyMD5Mismatch))
 	})
 }

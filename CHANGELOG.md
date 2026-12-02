@@ -6,12 +6,12 @@ This document outlines major changes between releases.
 
 ### Added
 - Support for `STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` uploads (#1399)
+- SSE-C support in `PostObject` (#1433)
 
 ### Changed
 - Presigned URLs dated up to 15 minutes ahead of the gateway clock are accepted (#1409)
 - Bucket policy `Allow` for `s3:*` or `*` grants all operations instead of being ignored (#1413)
 - SSE-S3 and SSE-KMS requests are answered with 422 instead of storing the object unencrypted (#1431)
-- `PostObject` requests asking for SSE-C are answered with 422 instead of storing the object unencrypted (#1431)
 
 ### Fixed
 - Request bodies not checked against the signed `x-amz-content-sha256` payload hash (#1432)

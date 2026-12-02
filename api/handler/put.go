@@ -48,13 +48,11 @@ var (
 		api.AmzServerSideEncryptionBucketKeyEnabled,
 	}
 
-	// unsupportedPostSSEHeaders additionally has the SSE-C headers, PostObject
-	// doesn't support any encryption.
-	unsupportedPostSSEHeaders = slices.Concat(unsupportedSSEHeaders, []string{
+	ssecHeaders = []string{
 		api.AmzServerSideEncryptionCustomerAlgorithm,
 		api.AmzServerSideEncryptionCustomerKey,
 		api.AmzServerSideEncryptionCustomerKeyMD5,
-	})
+	}
 )
 
 func (p *postPolicy) CheckContentLength(size int64) bool {
@@ -479,28 +477,39 @@ func checkUnsupportedSSEHeaders(header http.Header) error {
 }
 
 // checkUnsupportedPostSSE returns an error if the form fields or the headers
-// of the POST request ask for any server-side encryption.
+// of the POST request ask for SSE-S3 or SSE-KMS encryption, or the headers ask
+// for SSE-C. PostObject takes SSE-C from the form fields only, since they are
+// checked against the POST policy and the headers are not.
 func checkUnsupportedPostSSE(r *http.Request) error {
-	for _, name := range unsupportedPostSSEHeaders {
+	for _, name := range unsupportedSSEHeaders {
 		if requestsUnsupportedSSE(name, r.MultipartForm.Value[strings.ToLower(name)]) ||
 			requestsUnsupportedSSE(name, r.Header.Values(name)) {
 			return fmt.Errorf("%s: %w", name, s3errors.GetAPIError(s3errors.ErrUnsupportedEncryption))
 		}
 	}
 
+	for _, name := range ssecHeaders {
+		if requestsUnsupportedSSE(name, r.Header.Values(name)) {
+			return fmt.Errorf("%s header, SSE-C is accepted as form fields only: %w", name, s3errors.GetAPIError(s3errors.ErrInvalidArgument))
+		}
+	}
+
 	return nil
 }
 
-func formEncryptionParams(r *http.Request) (enc encryption.Params, err error) {
-	sseCustomerAlgorithm := r.Header.Get(api.AmzServerSideEncryptionCustomerAlgorithm)
-	sseCustomerKey := r.Header.Get(api.AmzServerSideEncryptionCustomerKey)
-	sseCustomerKeyMD5 := r.Header.Get(api.AmzServerSideEncryptionCustomerKeyMD5)
+func formEncryptionParams(r *http.Request) (encryption.Params, error) {
+	return newEncryptionParams(r.TLS != nil,
+		r.Header.Get(api.AmzServerSideEncryptionCustomerAlgorithm),
+		r.Header.Get(api.AmzServerSideEncryptionCustomerKey),
+		r.Header.Get(api.AmzServerSideEncryptionCustomerKeyMD5))
+}
 
+func newEncryptionParams(isTLS bool, sseCustomerAlgorithm, sseCustomerKey, sseCustomerKeyMD5 string) (enc encryption.Params, err error) {
 	if len(sseCustomerAlgorithm) == 0 && len(sseCustomerKey) == 0 && len(sseCustomerKeyMD5) == 0 {
 		return
 	}
 
-	if r.TLS == nil {
+	if !isTLS {
 		return enc, errors.New("encryption available only when TLS is enabled")
 	}
 
@@ -553,6 +562,15 @@ func (h *handler) PostObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	encryptionParams, err := newEncryptionParams(r.TLS != nil,
+		auth.MultipartFormValue(r, strings.ToLower(api.AmzServerSideEncryptionCustomerAlgorithm)),
+		auth.MultipartFormValue(r, strings.ToLower(api.AmzServerSideEncryptionCustomerKey)),
+		auth.MultipartFormValue(r, strings.ToLower(api.AmzServerSideEncryptionCustomerKeyMD5)))
+	if err != nil {
+		h.logAndSendError(w, "invalid sse parameters", reqInfo, err)
+		return
+	}
+
 	if tagging := auth.MultipartFormValue(r, "tagging"); tagging != "" {
 		buffer := bytes.NewBufferString(tagging)
 		tagSet, err = readTagSet(buffer)
@@ -587,11 +605,12 @@ func (h *handler) PostObject(w http.ResponseWriter, r *http.Request) {
 
 		hasACLHeaders = containsACLHeaders(r)
 		params        = &layer.PutObjectParams{
-			Object: reqInfo.ObjectName,
-			Reader: contentReader,
-			Size:   size,
-			Header: metadata,
-			Tags:   tagSet,
+			Object:     reqInfo.ObjectName,
+			Reader:     contentReader,
+			Size:       size,
+			Header:     metadata,
+			Encryption: encryptionParams,
+			Tags:       tagSet,
 		}
 	)
 
@@ -623,6 +642,12 @@ func (h *handler) PostObject(w http.ResponseWriter, r *http.Request) {
 
 	if bktInfo.Settings.VersioningEnabled() {
 		w.Header().Set(api.AmzVersionID, objInfo.VersionID())
+	}
+
+	if encryptionParams.Enabled() {
+		keyMD5 := md5.Sum(encryptionParams.Key())
+		w.Header().Set(api.AmzServerSideEncryptionCustomerAlgorithm, layer.AESEncryptionAlgorithm)
+		w.Header().Set(api.AmzServerSideEncryptionCustomerKeyMD5, base64.StdEncoding.EncodeToString(keyMD5[:]))
 	}
 
 	if redirectURL := auth.MultipartFormValue(r, "success_action_redirect"); redirectURL != "" {
