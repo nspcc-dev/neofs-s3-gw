@@ -34,6 +34,9 @@ func TestConditionalHead(t *testing.T) {
 	headers = map[string]string{api.IfMatch: "etag"}
 	headObject(t, tc, bktName, objName, headers, http.StatusPreconditionFailed)
 
+	headers = map[string]string{api.IfMatch: `"` + etag + `"`}
+	headObject(t, tc, bktName, objName, headers, http.StatusOK)
+
 	headers = map[string]string{api.IfUnmodifiedSince: objInfo.Created.Add(time.Minute).Format(http.TimeFormat)}
 	headObject(t, tc, bktName, objName, headers, http.StatusOK)
 
@@ -48,6 +51,9 @@ func TestConditionalHead(t *testing.T) {
 	headObject(t, tc, bktName, objName, headers, http.StatusOK)
 
 	headers = map[string]string{api.IfNoneMatch: etag}
+	headObject(t, tc, bktName, objName, headers, http.StatusNotModified)
+
+	headers = map[string]string{api.IfNoneMatch: `"` + etag + `"`}
 	headObject(t, tc, bktName, objName, headers, http.StatusNotModified)
 
 	headers = map[string]string{api.IfNoneMatch: "etag"}

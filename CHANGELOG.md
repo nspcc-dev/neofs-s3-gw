@@ -14,6 +14,7 @@ This document outlines major changes between releases.
 - SSE-S3 and SSE-KMS requests are answered with 422 instead of storing the object unencrypted (#1431)
 
 ### Fixed
+- Quoted, listed and `*` ETags in `If-Match` and `If-None-Match` of `GetObject`, `HeadObject`, `GetObjectAttributes` and the copy-source headers of `CopyObject` and `UploadPartCopy` not matching the object (#1437)
 - Request bodies not checked against the signed `x-amz-content-sha256` payload hash (#1432)
 - Unsigned `x-amz-*` headers accepted in signed requests (#1432)
 - `Content-MD5` checked for `PutObject` only and `x-amz-checksum-*` headers never checked (#1432)

@@ -30,6 +30,10 @@ Reference:
 
 * DeleteObjects limited by max amount of objects which can be deleted per request. See `max_object_to_delete_per_request` parameter.
 * For calculating object ETag, we use SHA256 hash instead of MD5. 
+* `If-Match` and `If-None-Match` of `GetObject`, `HeadObject`, `GetObjectAttributes` and `PutObject`, as well as
+`x-amz-copy-source-if-match` and `x-amz-copy-source-if-none-match` of `CopyObject` and `UploadPartCopy`, accept
+a comma-separated list of ETags, the condition is met if any of them matches the object. ETags can be quoted or not,
+`*` matches any object. Weak ETags (`W/"..."`) never match in `If-Match` and are compared as regular ones in `If-None-Match`.
 
 ## ACL
 

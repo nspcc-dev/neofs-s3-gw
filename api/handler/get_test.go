@@ -124,6 +124,48 @@ func TestPreconditions(t *testing.T) {
 			args:     &conditionalArgs{IfMatch: etag2},
 			expected: s3errors.GetAPIError(s3errors.ErrPreconditionFailed)},
 		{
+			name:     "IfMatch quoted",
+			info:     newInfo(etag, today),
+			args:     &conditionalArgs{IfMatch: `"` + etag + `"`},
+			expected: nil,
+		},
+		{
+			name:     "IfMatch list",
+			info:     newInfo(etag, today),
+			args:     &conditionalArgs{IfMatch: `"` + etag2 + `", "` + etag + `"`},
+			expected: nil,
+		},
+		{
+			name:     "IfMatch any",
+			info:     newInfo(etag, today),
+			args:     &conditionalArgs{IfMatch: "*"},
+			expected: nil,
+		},
+		{
+			name:     "IfMatch weak",
+			info:     newInfo(etag, today),
+			args:     &conditionalArgs{IfMatch: `W/"` + etag + `"`},
+			expected: s3errors.GetAPIError(s3errors.ErrPreconditionFailed),
+		},
+		{
+			name:     "IfNoneMatch quoted",
+			info:     newInfo(etag, today),
+			args:     &conditionalArgs{IfNoneMatch: `"` + etag + `"`},
+			expected: s3errors.GetAPIError(s3errors.ErrNotModified),
+		},
+		{
+			name:     "IfNoneMatch weak",
+			info:     newInfo(etag, today),
+			args:     &conditionalArgs{IfNoneMatch: `W/"` + etag + `"`},
+			expected: s3errors.GetAPIError(s3errors.ErrNotModified),
+		},
+		{
+			name:     "IfNoneMatch any",
+			info:     newInfo(etag, today),
+			args:     &conditionalArgs{IfNoneMatch: "*"},
+			expected: s3errors.GetAPIError(s3errors.ErrNotModified),
+		},
+		{
 			name:     "IfNoneMatch true",
 			info:     newInfo(etag, today),
 			args:     &conditionalArgs{IfNoneMatch: etag2},
