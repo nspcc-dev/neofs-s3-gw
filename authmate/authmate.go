@@ -267,6 +267,7 @@ func (a *Agent) ObtainSecret(ctx context.Context, options *ObtainSecretOptions) 
 	if err != nil {
 		return nil, fmt.Errorf("resolve contracts failed: %w", err)
 	}
+	defer resolvedContracts.Close()
 
 	bearerCreds := tokens.New(a.neoFS, options.GatePrivateKey, cache.DefaultAccessBoxConfig(a.log),
 		contracts.NewNNSResolver(resolvedContracts.NNSContractReader), resolvedContracts.AccessBoxContractReader)

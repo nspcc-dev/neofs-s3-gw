@@ -56,6 +56,7 @@ type (
 		services          []*Service
 		settings          *appSettings
 		maxClients        api.MaxClients
+		contracts         contracts.ResolvedContracts
 
 		webDone chan struct{}
 		wrkDone chan struct{}
@@ -186,6 +187,7 @@ func newApp(ctx context.Context, log *Logger, v *viper.Viper) *App {
 
 		maxClients: newMaxClients(v),
 		settings:   newAppSettings(ctx, log, v),
+		contracts:  resolvedContracts,
 	}
 
 	if v.GetBool(cfgPeersFromNetmap) {
@@ -629,6 +631,7 @@ LOOP:
 	a.metrics.Shutdown()
 	a.stopServices(ctx)
 	a.setHealthStatus(healthStatusUnhealthy)
+	a.contracts.Close()
 
 	close(a.webDone)
 }
