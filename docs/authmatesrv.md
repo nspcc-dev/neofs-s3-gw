@@ -150,11 +150,11 @@ S3 gateway is willing to read — ask for fewer gateways or fewer contexts in th
 
 The service stops at handing over the box. To turn it into working AWS credentials the client has to:
 
-1. Store the box as a NeoFS object in a container the gateways can `GET`. The
-   `s3-authmate` CLI uses a `<unix nano>_access.box` `FilePath` attribute, a
-   `Timestamp` attribute and an `__NEOFS__EXPIRATION_EPOCH` matching the credentials expiration.
-   If the target gateway runs with a namespace, set the `namespace` object attribute to it,
-   otherwise the gateway rejects the box.
+1. Store the box as a NeoFS object in a container the gateways can `GET`. Set a
+   unique `FilePath` attribute (for example, `<unix nano>_access.box`), a
+   `Timestamp` attribute, and an `__NEOFS__EXPIRATION_EPOCH` matching the
+   credentials expiration. If the target gateway runs with a namespace, set the
+   `namespace` object attribute to it, otherwise the gateway rejects the box.
 2. Use `<container id>0<object id>` as `aws_access_key_id` and the `secretAccessKey`
    from the prepare call as `aws_secret_access_key`. The `0` is a delimiter: base58 has no zero digit.
 

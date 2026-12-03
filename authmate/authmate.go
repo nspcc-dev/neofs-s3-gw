@@ -18,13 +18,15 @@ import (
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
 	"github.com/nspcc-dev/neofs-sdk-go/eacl"
 	"github.com/nspcc-dev/neofs-sdk-go/netmap"
-	oid "github.com/nspcc-dev/neofs-sdk-go/object/id"
 	session2 "github.com/nspcc-dev/neofs-sdk-go/session/v2"
 	"github.com/nspcc-dev/neofs-sdk-go/user"
 	"go.uber.org/zap"
 )
 
-// PrmContainerCreate groups parameters of containers created by authmate.
+// PrmContainerCreate groups legacy auth-container creation parameters.
+//
+// Deprecated: contract-backed access-box issuance does not create containers.
+// It remains for source compatibility with applications that construct it.
 type PrmContainerCreate struct {
 	// NeoFS identifier of the container creator.
 	Owner user.ID
@@ -51,21 +53,6 @@ type NeoFS interface {
 	// NeoFS interface required by credential tool.
 	tokens.NeoFS
 
-	// ContainerExists checks container presence in NeoFS by identifier.
-	// Returns nil if container exists.
-	ContainerExists(context.Context, cid.ID) error
-
-	// CreateContainer creates and saves parameterized container in NeoFS.
-	// It sets 'Timestamp' attribute to the current time.
-	// It returns the ID of the saved container.
-	//
-	// The container must be private with GET access for OTHERS group.
-	// Creation time should also be stamped.
-	//
-	// It returns exactly one non-nil value. It returns any error encountered which
-	// prevented the container from being created.
-	CreateContainer(context.Context, PrmContainerCreate) (cid.ID, error)
-
 	// SetContainerEACL updates container EACL.
 	SetContainerEACL(ctx context.Context, table eacl.Table, sessionTokenV2 *session2.Token) error
 
@@ -90,6 +77,9 @@ type (
 
 	// IssueSecretOptions contains options for passing to Agent.IssueSecret method.
 	IssueSecretOptions struct {
+		// Container is unsupported for contract-backed issuance.
+		//
+		// Deprecated: access boxes are stored in the Access Box contract.
 		Container             ContainerOptions
 		NeoFSKey              *keys.PrivateKey
 		GatesPublicKeys       []*keys.PublicKey
@@ -97,10 +87,19 @@ type (
 		SkipSessionRules      bool
 		Lifetime              time.Duration
 		AwsCliCredentialsFile string
-		ContainerPolicies     ContainerPolicies
+		// Namespace is the S3 Gateway namespace stored in the contract entry.
+		Namespace string
+		// RPCHTTPEndpoints are used to submit the Access Box contract transaction.
+		RPCHTTPEndpoints []string
+		// ContainerPolicies are unsupported for contract-backed issuance.
+		//
+		// Deprecated: contract-backed S3 entries do not store placement policies.
+		ContainerPolicies ContainerPolicies
 	}
 
-	// ContainerOptions groups parameters of auth container to put the secret into.
+	// ContainerOptions groups parameters of an auth container.
+	//
+	// Deprecated: contract-backed access-box issuance does not use containers.
 	ContainerOptions struct {
 		ID              cid.ID
 		FriendlyName    string
@@ -109,6 +108,8 @@ type (
 
 	// ObtainSecretOptions contains options for passing to Agent.ObtainSecret method.
 	ObtainSecretOptions struct {
+		// SecretAddress is an S3 access-key ID: either a legacy CID0OID value
+		// or a raw Base58 Access Box contract ID.
 		SecretAddress    string
 		GatePrivateKey   *keys.PrivateKey
 		RPCHTTPEndpoints []string
@@ -126,7 +127,6 @@ type (
 		AccessKeyID     string `json:"access_key_id"`
 		SecretAccessKey string `json:"secret_access_key"`
 		WalletPublicKey string `json:"wallet_public_key"`
-		ContainerID     string `json:"container_id"`
 	}
 
 	// ObtainingResult contains payload for obtainingSecret command.
@@ -135,29 +135,6 @@ type (
 		SecretAccessKey string          `json:"secret_access_key"`
 	}
 )
-
-func (a *Agent) checkContainer(ctx context.Context, opts ContainerOptions, idOwner user.ID) (cid.ID, error) {
-	if !opts.ID.IsZero() {
-		return opts.ID, a.neoFS.ContainerExists(ctx, opts.ID)
-	}
-
-	var prm PrmContainerCreate
-
-	err := prm.Policy.DecodeString(opts.PlacementPolicy)
-	if err != nil {
-		return cid.ID{}, fmt.Errorf("failed to build placement policy: %w", err)
-	}
-
-	prm.Owner = idOwner
-	prm.FriendlyName = opts.FriendlyName
-
-	cnrID, err := a.neoFS.CreateContainer(ctx, prm)
-	if err != nil {
-		return cid.ID{}, fmt.Errorf("create container in NeoFS: %w", err)
-	}
-
-	return cnrID, nil
-}
 
 func checkPolicy(policyString string) (*netmap.PlacementPolicy, error) {
 	var result netmap.PlacementPolicy
@@ -196,24 +173,24 @@ func ParseContainerPolicies(policy ContainerPolicies) ([]*accessbox.AccessBox_Co
 	return result, nil
 }
 
-// IssueSecret creates an auth token, puts it in the NeoFS network and writes to io.Writer a new secret access key.
+// IssueSecret creates an auth token, stores it in the Access Box contract and
+// writes a new secret access key to w.
 func (a *Agent) IssueSecret(ctx context.Context, w io.Writer, options *IssueSecretOptions) error {
+	if err := validateIssueSecretOptions(options); err != nil {
+		return err
+	}
+
 	var (
-		err error
-		box *accessbox.AccessBox
+		// Backdate the session token timestamps for clock skew and leave the
+		// same margin before the contract's one-year expiration limit.
 		// https://github.com/nspcc-dev/neofs-node/pull/3671#discussion_r2709969518
-		ts = time.Now().Add(-30 * time.Second)
+		issuedAt = time.Now().Add(-accessBoxClockSkew)
 
 		lifetime = lifetimeOptions{
-			IssuedAt: ts,
-			ExpireAt: ts.Add(options.Lifetime),
+			IssuedAt: issuedAt,
+			ExpireAt: issuedAt.Add(options.Lifetime),
 		}
 	)
-
-	policies, err := ParseContainerPolicies(options.ContainerPolicies)
-	if err != nil {
-		return fmt.Errorf("prepare policies: %w", err)
-	}
 
 	var (
 		secret          = NewSecret()
@@ -225,44 +202,38 @@ func (a *Agent) IssueSecret(ctx context.Context, w io.Writer, options *IssueSecr
 		return fmt.Errorf("create tokens: %w", err)
 	}
 
-	box, err = accessbox.PackTokens(gatesData)
+	entries, err := buildContractEntries(options.Namespace, gatesData, options.GatesPublicKeys)
 	if err != nil {
-		return fmt.Errorf("pack tokens: %w", err)
+		return fmt.Errorf("prepare contract access box entries: %w", err)
 	}
 
-	box.ContainerPolicy = policies
-
-	signer := user.NewAutoIDSignerRFC6979(options.NeoFSKey.PrivateKey)
-	idOwner := signer.UserID()
-
-	a.log.Info("check container or create", zap.Stringer("cid", options.Container.ID),
-		zap.String("friendly_name", options.Container.FriendlyName),
-		zap.String("placement_policy", options.Container.PlacementPolicy))
-	id, err := a.checkContainer(ctx, options.Container, idOwner)
+	contract, runner, waiter, contractHash, closeContract, err := openAccessBoxContract(ctx, a.log, options.RPCHTTPEndpoints, options.NeoFSKey)
 	if err != nil {
-		return fmt.Errorf("check container: %w", err)
+		return fmt.Errorf("open access box contract: %w", err)
+	}
+	defer closeContract()
+
+	id, err := putContractAccessBox(ctx, contract, runner, waiter, contractHash, options.NeoFSKey.PublicKey().GetScriptHash(), lifetime.ExpireAt.UnixMilli(), entries)
+	if err != nil {
+		if len(id) != 0 {
+			accessKeyID, encodeErr := accessbox.EncodeContractAccessKeyID(id)
+			if encodeErr != nil {
+				return fmt.Errorf("encode created access box ID: %w", encodeErr)
+			}
+			return fmt.Errorf("access box %s issuance did not complete; it may be incomplete: %w", accessKeyID, err)
+		}
+		return fmt.Errorf("store access box in contract: %w", err)
 	}
 
-	a.log.Info("store bearer token into NeoFS",
-		zap.Stringer("owner_tkn", idOwner))
-
-	addr, err := tokens.
-		New(a.neoFS, nil, cache.DefaultAccessBoxConfig(a.log), contracts.NewNoOpNNSResolver()).
-		Put(ctx, id, idOwner, box, lifetime.ExpireAt, options.GatesPublicKeys...)
+	accessKeyID, err := accessbox.EncodeContractAccessKeyID(id)
 	if err != nil {
-		return fmt.Errorf("failed to put bearer token: %w", err)
+		return fmt.Errorf("encode created access box ID: %w", err)
 	}
-
-	objID := addr.Object()
-	strIDObj := objID.EncodeToString()
-
-	accessKeyID := addr.Container().EncodeToString() + "0" + strIDObj
 
 	ir := &issuingResult{
 		AccessKeyID:     accessKeyID,
 		SecretAccessKey: secretAccessKey,
 		WalletPublicKey: hex.EncodeToString(options.NeoFSKey.PublicKey().Bytes()),
-		ContainerID:     id.EncodeToString(),
 	}
 
 	enc := json.NewEncoder(w)
@@ -272,7 +243,7 @@ func (a *Agent) IssueSecret(ctx context.Context, w io.Writer, options *IssueSecr
 	}
 
 	if options.AwsCliCredentialsFile != "" {
-		profileName := "authmate_cred_" + strIDObj
+		profileName := "authmate_cred_" + accessKeyID
 		if _, err = os.Stat(options.AwsCliCredentialsFile); os.IsNotExist(err) {
 			profileName = "default"
 		}
@@ -296,15 +267,17 @@ func (a *Agent) ObtainSecret(ctx context.Context, options *ObtainSecretOptions) 
 	if err != nil {
 		return nil, fmt.Errorf("resolve contracts failed: %w", err)
 	}
+	defer resolvedContracts.Close()
 
-	bearerCreds := tokens.New(a.neoFS, options.GatePrivateKey, cache.DefaultAccessBoxConfig(a.log), contracts.NewNNSResolver(resolvedContracts.NNSContractReader))
+	bearerCreds := tokens.New(a.neoFS, options.GatePrivateKey, cache.DefaultAccessBoxConfig(a.log),
+		contracts.NewNNSResolver(resolvedContracts.NNSContractReader), resolvedContracts.AccessBoxContractReader)
 
-	addr, err := oid.DecodeAddressString(options.SecretAddress)
+	accessKeyID, err := accessbox.ParseAccessKeyID(options.SecretAddress)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse secret address: %w", err)
+		return nil, fmt.Errorf("parse access key ID: %w", err)
 	}
 
-	box, err := bearerCreds.GetBox(ctx, addr)
+	box, err := bearerCreds.GetBox(ctx, accessKeyID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get tokens: %w", err)
 	}
@@ -330,10 +303,9 @@ func createTokens(options *IssueSecretOptions, lifetime lifetimeOptions, secret 
 			Issuer:          signer.UserID(),
 			GatesPublicKeys: options.GatesPublicKeys,
 			Contexts:        contexts,
-			// https://github.com/nspcc-dev/neofs-node/pull/3671#discussion_r2709969518
-			IssuedAt: lifetime.IssuedAt.Add(-30 * time.Second),
-			ExpireAt: lifetime.ExpireAt,
-			Secret:   secret,
+			IssuedAt:        lifetime.IssuedAt,
+			ExpireAt:        lifetime.ExpireAt,
+			Secret:          secret,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to build session token v2: %w", err)

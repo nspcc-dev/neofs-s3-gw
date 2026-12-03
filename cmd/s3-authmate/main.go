@@ -13,15 +13,14 @@ import (
 	"time"
 
 	"github.com/nspcc-dev/neo-go/pkg/crypto/keys"
-	"github.com/nspcc-dev/neofs-s3-gw/api"
 	"github.com/nspcc-dev/neofs-s3-gw/api/handler"
 	"github.com/nspcc-dev/neofs-s3-gw/api/resolver"
 	"github.com/nspcc-dev/neofs-s3-gw/authmate"
+	"github.com/nspcc-dev/neofs-s3-gw/creds/accessbox"
 	"github.com/nspcc-dev/neofs-s3-gw/internal/neofs"
 	"github.com/nspcc-dev/neofs-s3-gw/internal/version"
 	"github.com/nspcc-dev/neofs-s3-gw/internal/wallet"
 	"github.com/nspcc-dev/neofs-sdk-go/client"
-	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
 	"github.com/nspcc-dev/neofs-sdk-go/pool"
 	"github.com/nspcc-dev/neofs-sdk-go/user"
 	"github.com/spf13/viper"
@@ -176,7 +175,7 @@ func appCommands() []*cli.Command {
 func issueSecret() *cli.Command {
 	return &cli.Command{
 		Name:  "issue-secret",
-		Usage: "Issue a secret in NeoFS network",
+		Usage: "Issue an S3 secret using an access box",
 		Flags: []cli.Flag{
 			&cli.StringFlag{
 				Name:        "wallet",
@@ -193,11 +192,11 @@ func issueSecret() *cli.Command {
 				Destination: &accountAddressFlag,
 			},
 			&cli.StringFlag{
-				Name:        "peer",
+				Name:        "rpc-endpoint",
 				Value:       "",
-				Usage:       "address of a neofs peer to connect to",
+				Usage:       "address of FS-chain RPC endpoint to connect to, for example https://localhost:30333",
 				Required:    true,
-				Destination: &peerAddressFlag,
+				Destination: &rpcAddressFlag,
 			},
 			&cli.StringSliceFlag{
 				Name:        "gate-public-key",
@@ -207,19 +206,19 @@ func issueSecret() *cli.Command {
 			},
 			&cli.StringFlag{
 				Name:        "container-id",
-				Usage:       "auth container id to put the secret into",
+				Usage:       "deprecated and unsupported: contract-backed credentials do not use an auth container",
 				Required:    false,
 				Destination: &containerIDFlag,
 			},
 			&cli.StringFlag{
 				Name:        "container-friendly-name",
-				Usage:       "friendly name of auth container to put the secret into",
+				Usage:       "deprecated and unsupported: contract-backed credentials do not use an auth container",
 				Required:    false,
 				Destination: &containerFriendlyName,
 			},
 			&cli.StringFlag{
 				Name:        "container-placement-policy",
-				Usage:       "placement policy of auth container to put the secret into",
+				Usage:       "deprecated and unsupported: contract-backed credentials do not use an auth container",
 				Required:    false,
 				Destination: &containerPlacementPolicy,
 				Value:       "REP 2 IN X CBF 3 SELECT 2 FROM * AS X",
@@ -231,17 +230,22 @@ func issueSecret() *cli.Command {
 				Destination: &sessionTokenFlag,
 				Value:       "",
 			},
+			&cli.StringFlag{
+				Name:        "namespace",
+				Usage:       "namespace for bucket name resolution",
+				Required:    false,
+				Destination: &namespaceFlag,
+			},
 			&cli.DurationFlag{
-				Name: "lifetime",
-				Usage: `Lifetime of tokens. For example 50h30m (note: max time unit is an hour so to set a day you should use 24h). 
-It will be ceil rounded to the nearest amount of epoch.`,
+				Name:        "lifetime",
+				Usage:       fmt.Sprintf(`Lifetime of tokens. For example 50h30m (note: max time unit is an hour so to set a day you should use 24h). It must be at least %s.`, authmate.MinAccessBoxLifetime),
 				Required:    false,
 				Destination: &lifetimeFlag,
 				Value:       defaultLifetime,
 			},
 			&cli.StringFlag{
 				Name:        "container-policy",
-				Usage:       "mapping AWS storage class to NeoFS storage policy as plain json string or path to json file",
+				Usage:       "deprecated and unsupported: contract-backed credentials do not store bucket placement policies",
 				Required:    false,
 				Destination: &containerPolicies,
 			},
@@ -251,41 +255,12 @@ It will be ceil rounded to the nearest amount of epoch.`,
 				Required:    false,
 				Destination: &awcCliCredFile,
 			},
-			&cli.DurationFlag{
-				Name:        "pool-dial-timeout",
-				Usage:       `Timeout for connection to the node in pool to be established`,
-				Required:    false,
-				Destination: &poolDialTimeoutFlag,
-				Value:       poolDialTimeout,
-			},
-			&cli.DurationFlag{
-				Name:        "pool-healthcheck-timeout",
-				Usage:       `Timeout for request to node to decide if it is alive`,
-				Required:    false,
-				Destination: &poolHealthcheckTimeoutFlag,
-				Value:       poolHealthcheckTimeout,
-			},
-			&cli.DurationFlag{
-				Name:        "pool-rebalance-interval",
-				Usage:       `Interval for updating nodes health status`,
-				Required:    false,
-				Destination: &poolRebalanceIntervalFlag,
-				Value:       poolRebalanceInterval,
-			},
-			&cli.DurationFlag{
-				Name:        "pool-stream-timeout",
-				Usage:       `Timeout for individual operation in streaming RPC`,
-				Required:    false,
-				Destination: &poolStreamTimeoutFlag,
-				Value:       poolStreamTimeout,
-			},
-			&cli.BoolFlag{
-				Name:        "internal-slicer",
-				Usage:       "Enable slicer for object uploading",
-				Destination: &slicerEnabledFlag,
-			},
 		},
-		Action: func(_ *cli.Context) error {
+		Action: func(c *cli.Context) error {
+			if err := rejectLegacyIssueSecretFlags(c); err != nil {
+				return err
+			}
+
 			ctx, log := prepare()
 
 			password := wallet.GetPassword(viper.GetViper(), envWalletPassphrase)
@@ -294,38 +269,7 @@ It will be ceil rounded to the nearest amount of epoch.`,
 				return cli.Exit(fmt.Sprintf("failed to load neofs private key: %s", err), 1)
 			}
 
-			ctx, cancel := context.WithCancel(ctx)
-			defer cancel()
-
-			poolCfg := PoolConfig{
-				Key:                &key.PrivateKey,
-				Address:            peerAddressFlag,
-				DialTimeout:        poolDialTimeoutFlag,
-				HealthcheckTimeout: poolHealthcheckTimeoutFlag,
-				StreamTimeout:      poolStreamTimeoutFlag,
-				RebalanceInterval:  poolRebalanceIntervalFlag,
-			}
-
-			// authmate doesn't require anonKey for work, but let's create random one.
-			anonKey, err := keys.NewPrivateKey()
-			if err != nil {
-				log.Fatal("issueSecret: couldn't generate random key", zap.Error(err))
-			}
-			anonSigner := user.NewAutoIDSignerRFC6979(anonKey.PrivateKey)
-
-			neoFS, err := createNeoFS(ctx, log, poolCfg, anonSigner, slicerEnabledFlag)
-			if err != nil {
-				return cli.Exit(fmt.Sprintf("failed to create NeoFS component: %s", err), 2)
-			}
-
-			agent := authmate.New(log, neoFS)
-
-			var containerID cid.ID
-			if len(containerIDFlag) > 0 {
-				if err = containerID.DecodeString(containerIDFlag); err != nil {
-					return cli.Exit(fmt.Sprintf("failed to parse auth container id: %s", err), 3)
-				}
-			}
+			agent := authmate.New(log, nil)
 
 			var gatesPublicKeys []*keys.PublicKey
 			for _, key := range gatesPublicKeysFlag.Value() {
@@ -336,13 +280,8 @@ It will be ceil rounded to the nearest amount of epoch.`,
 				gatesPublicKeys = append(gatesPublicKeys, gpk)
 			}
 
-			if lifetimeFlag <= 0 {
-				return cli.Exit(fmt.Sprintf("lifetime must be greater 0, current value: %d", lifetimeFlag), 5)
-			}
-
-			policies, err := parsePolicies(containerPolicies)
-			if err != nil {
-				return cli.Exit(fmt.Sprintf("couldn't parse container policy: %s", err.Error()), 6)
+			if err := validateIssueSecretLifetime(lifetimeFlag); err != nil {
+				return cli.Exit(err.Error(), 5)
 			}
 
 			sessionRules, skipSessionRules, err := getSessionRules(sessionTokenFlag)
@@ -351,18 +290,14 @@ It will be ceil rounded to the nearest amount of epoch.`,
 			}
 
 			issueSecretOptions := &authmate.IssueSecretOptions{
-				Container: authmate.ContainerOptions{
-					ID:              containerID,
-					FriendlyName:    containerFriendlyName,
-					PlacementPolicy: containerPlacementPolicy,
-				},
 				NeoFSKey:              key,
 				GatesPublicKeys:       gatesPublicKeys,
 				SessionTokenRules:     sessionRules,
 				SkipSessionRules:      skipSessionRules,
-				ContainerPolicies:     policies,
 				Lifetime:              lifetimeFlag,
 				AwsCliCredentialsFile: awcCliCredFile,
+				Namespace:             namespaceFlag,
+				RPCHTTPEndpoints:      []string{rpcAddressFlag},
 			}
 
 			var tcancel context.CancelFunc
@@ -377,31 +312,36 @@ It will be ceil rounded to the nearest amount of epoch.`,
 	}
 }
 
-func parsePolicies(val string) (authmate.ContainerPolicies, error) {
-	if val == "" {
-		return nil, nil
+func validateIssueSecretLifetime(lifetime time.Duration) error {
+	if lifetime < authmate.MinAccessBoxLifetime {
+		return fmt.Errorf("lifetime must be at least %s, current value: %s", authmate.MinAccessBoxLifetime, lifetime)
 	}
 
-	var (
-		data = []byte(val)
-		err  error
-	)
+	return nil
+}
 
-	if !json.Valid(data) {
-		if data, err = os.ReadFile(val); err != nil {
-			return nil, fmt.Errorf("coudln't read json file or provided json is invalid")
+func rejectLegacyIssueSecretFlags(c *cli.Context) error {
+	var used []string
+	for _, name := range []string{
+		"container-id",
+		"container-friendly-name",
+		"container-placement-policy",
+		"container-policy",
+	} {
+		if c.IsSet(name) {
+			used = append(used, "--"+name)
 		}
 	}
-
-	var policies authmate.ContainerPolicies
-	if err = json.Unmarshal(data, &policies); err != nil {
-		return nil, fmt.Errorf("unmarshal policies: %w", err)
-	}
-	if _, ok := policies[api.DefaultLocationConstraint]; ok {
-		return nil, fmt.Errorf("config overrides %s location constraint", api.DefaultLocationConstraint)
+	if len(used) == 0 {
+		return nil
 	}
 
-	return policies, nil
+	verb := "is"
+	if len(used) > 1 {
+		verb = "are"
+	}
+	return fmt.Errorf("%s %s no longer supported: issue-secret stores access boxes in accessbox.neofs, not in an auth container",
+		strings.Join(used, ", "), verb)
 }
 
 func getJSONRules(val string) ([]byte, error) {
@@ -432,33 +372,33 @@ func getSessionRules(r string) ([]byte, bool, error) {
 func obtainSecret() *cli.Command {
 	command := &cli.Command{
 		Name:  "obtain-secret",
-		Usage: "Obtain a secret from NeoFS network",
+		Usage: "Obtain an S3 secret from an access box",
 		Flags: []cli.Flag{
 			&cli.StringFlag{
 				Name:        "wallet",
 				Value:       "",
-				Usage:       "path to the wallet",
-				Required:    true,
+				Usage:       "path to the NeoFS wallet (required for legacy object-backed access keys)",
+				Required:    false,
 				Destination: &walletPathFlag,
 			},
 			&cli.StringFlag{
 				Name:        "address",
 				Value:       "",
-				Usage:       "address of wallet account",
+				Usage:       "address of the NeoFS wallet account (used for legacy object-backed access keys)",
 				Required:    false,
 				Destination: &accountAddressFlag,
 			},
 			&cli.StringFlag{
 				Name:        "peer",
 				Value:       "",
-				Usage:       "address of neofs peer to connect to",
-				Required:    true,
+				Usage:       "address of NeoFS peer to connect to (required for legacy object-backed access keys)",
+				Required:    false,
 				Destination: &peerAddressFlag,
 			},
 			&cli.StringFlag{
 				Name:        "rpc-endpoint",
 				Value:       "",
-				Usage:       "address of neofs RPC endpoint to connect to. https://localhost:30333 (with schema)",
+				Usage:       "address of FS-chain RPC endpoint to connect to, for example https://localhost:30333",
 				Required:    true,
 				Destination: &rpcAddressFlag,
 			},
@@ -484,78 +424,87 @@ func obtainSecret() *cli.Command {
 			},
 			&cli.DurationFlag{
 				Name:        "pool-dial-timeout",
-				Usage:       `Timeout for connection to the node in pool to be established`,
+				Usage:       `Timeout for connection to a NeoFS node in the legacy access-box pool to be established`,
 				Required:    false,
 				Destination: &poolDialTimeoutFlag,
 				Value:       poolDialTimeout,
 			},
 			&cli.DurationFlag{
 				Name:        "pool-healthcheck-timeout",
-				Usage:       `Timeout for request to node to decide if it is alive`,
+				Usage:       `Timeout for request to a NeoFS node in the legacy access-box pool to decide if it is alive`,
 				Required:    false,
 				Destination: &poolHealthcheckTimeoutFlag,
 				Value:       poolHealthcheckTimeout,
 			},
 			&cli.DurationFlag{
 				Name:        "pool-rebalance-interval",
-				Usage:       `Interval for updating nodes health status`,
+				Usage:       `Interval for updating nodes health status in the legacy access-box pool`,
 				Required:    false,
 				Destination: &poolRebalanceIntervalFlag,
 				Value:       poolRebalanceInterval,
 			},
 			&cli.DurationFlag{
 				Name:        "pool-stream-timeout",
-				Usage:       `Timeout for individual operation in streaming RPC`,
+				Usage:       `Timeout for an individual operation in the legacy access-box pool`,
 				Required:    false,
 				Destination: &poolStreamTimeoutFlag,
 				Value:       poolStreamTimeout,
 			},
 		},
 		Action: func(_ *cli.Context) error {
-			ctx, log := prepare()
-
-			password := wallet.GetPassword(viper.GetViper(), envWalletPassphrase)
-			key, err := wallet.GetKeyFromPath(walletPathFlag, accountAddressFlag, password)
+			accessKeyID, err := accessbox.ParseAccessKeyID(accessKeyIDFlag)
 			if err != nil {
-				return cli.Exit(fmt.Sprintf("failed to load neofs private key: %s", err), 1)
+				return cli.Exit(fmt.Sprintf("invalid access key ID: %s", err), 1)
 			}
+			if err = validateObtainSecretLegacyOptions(accessKeyID, walletPathFlag, peerAddressFlag); err != nil {
+				return cli.Exit(err.Error(), 1)
+			}
+
+			ctx, log := prepare()
 
 			ctx, cancel := context.WithCancel(ctx)
 			defer cancel()
 
-			poolCfg := PoolConfig{
-				Key:                &key.PrivateKey,
-				Address:            peerAddressFlag,
-				DialTimeout:        poolDialTimeoutFlag,
-				HealthcheckTimeout: poolHealthcheckTimeoutFlag,
-				StreamTimeout:      poolStreamTimeoutFlag,
-				RebalanceInterval:  poolRebalanceIntervalFlag,
-			}
+			var neoFS authmate.NeoFS
+			if accessKeyID.Source() == accessbox.AccessKeyIDSourceLegacy {
+				password := wallet.GetPassword(viper.GetViper(), envWalletPassphrase)
+				key, err := wallet.GetKeyFromPath(walletPathFlag, accountAddressFlag, password)
+				if err != nil {
+					return cli.Exit(fmt.Sprintf("failed to load neofs private key: %s", err), 1)
+				}
 
-			// authmate doesn't require anonKey for work, but let's create random one.
-			anonKey, err := keys.NewPrivateKey()
-			if err != nil {
-				log.Fatal("obtainSecret: couldn't generate random key", zap.Error(err))
-			}
-			anonSigner := user.NewAutoIDSignerRFC6979(anonKey.PrivateKey)
+				poolCfg := PoolConfig{
+					Key:                &key.PrivateKey,
+					Address:            peerAddressFlag,
+					DialTimeout:        poolDialTimeoutFlag,
+					HealthcheckTimeout: poolHealthcheckTimeoutFlag,
+					StreamTimeout:      poolStreamTimeoutFlag,
+					RebalanceInterval:  poolRebalanceIntervalFlag,
+				}
 
-			neoFS, err := createNeoFS(ctx, log, poolCfg, anonSigner, slicerEnabledFlag)
-			if err != nil {
-				return cli.Exit(fmt.Sprintf("failed to create NeoFS component: %s", err), 2)
+				// authmate doesn't require anonKey for work, but let's create random one.
+				anonKey, err := keys.NewPrivateKey()
+				if err != nil {
+					log.Fatal("obtainSecret: couldn't generate random key", zap.Error(err))
+				}
+				anonSigner := user.NewAutoIDSignerRFC6979(anonKey.PrivateKey)
+
+				neoFS, err = createNeoFS(ctx, log, poolCfg, anonSigner, slicerEnabledFlag)
+				if err != nil {
+					return cli.Exit(fmt.Sprintf("failed to create NeoFS component: %s", err), 2)
+				}
 			}
 
 			agent := authmate.New(log, neoFS)
 
-			password = wallet.GetPassword(viper.GetViper(), envWalletGatePassphrase)
+			password := wallet.GetPassword(viper.GetViper(), envWalletGatePassphrase)
 			gateCreds, err := wallet.GetKeyFromPath(gateWalletPathFlag, gateAccountAddressFlag, password)
 			if err != nil {
 				return cli.Exit(fmt.Sprintf("failed to create owner's private key: %s", err), 4)
 			}
 
-			secretAddress := strings.Replace(accessKeyIDFlag, "0", "/", 1)
-
 			obtainSecretOptions := &authmate.ObtainSecretOptions{
-				SecretAddress:    secretAddress,
+				SecretAddress:    accessKeyIDFlag,
 				GatePrivateKey:   gateCreds,
 				RPCHTTPEndpoints: []string{rpcAddressFlag},
 			}
@@ -575,6 +524,29 @@ func obtainSecret() *cli.Command {
 		},
 	}
 	return command
+}
+
+func validateObtainSecretLegacyOptions(accessKeyID accessbox.AccessKeyID, walletPath, peerAddress string) error {
+	if accessKeyID.Source() != accessbox.AccessKeyIDSourceLegacy {
+		return nil
+	}
+
+	var missing []string
+	if walletPath == "" {
+		missing = append(missing, "--wallet")
+	}
+	if peerAddress == "" {
+		missing = append(missing, "--peer")
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+
+	if len(missing) == 1 {
+		return fmt.Errorf("%s is required for a legacy object-backed access key", missing[0])
+	}
+
+	return fmt.Errorf("%s are required for a legacy object-backed access key", strings.Join(missing, " and "))
 }
 
 func createNeoFS(ctx context.Context, log *zap.Logger, cfg PoolConfig, anonSigner user.Signer, isSlicerEnabled bool) (authmate.NeoFS, error) {
@@ -642,7 +614,7 @@ func resetBucketEACL() *cli.Command {
 			&cli.StringFlag{
 				Name:        "rpc-endpoint",
 				Value:       "",
-				Usage:       "address of neofs RPC endpoint to connect to. https://localhost:30333 (with schema)",
+				Usage:       "address of FS-chain RPC endpoint to connect to, for example https://localhost:30333",
 				Required:    true,
 				Destination: &rpcAddressFlag,
 			},
@@ -702,12 +674,10 @@ func resetBucketEACL() *cli.Command {
 				return cli.Exit(fmt.Sprintf("failed to create NeoFS component: %s", err), 1)
 			}
 
-			secretAddress := strings.Replace(accessKeyIDFlag, "0", "/", 1)
-
 			obtainSecretOptions := &authmate.ObtainSecretOptions{
-				SecretAddress:    secretAddress,
+				SecretAddress:    accessKeyIDFlag,
 				GatePrivateKey:   gateCreds,
-				RPCHTTPEndpoints: []string{peerAddressFlag},
+				RPCHTTPEndpoints: []string{rpcAddressFlag},
 			}
 
 			agent := authmate.New(log, neoFS)

@@ -1,6 +1,7 @@
 package tokens
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,8 @@ import (
 	"time"
 
 	"github.com/nspcc-dev/neo-go/pkg/crypto/keys"
+	"github.com/nspcc-dev/neo-go/pkg/rpcclient/unwrap"
+	rpcaccessbox "github.com/nspcc-dev/neofs-contract/rpc/accessbox"
 	"github.com/nspcc-dev/neofs-s3-gw/api/cache"
 	"github.com/nspcc-dev/neofs-s3-gw/creds/accessbox"
 	apistatus "github.com/nspcc-dev/neofs-sdk-go/client/status"
@@ -21,7 +24,7 @@ import (
 type (
 	// Credentials is a bearer token get/put interface.
 	Credentials interface {
-		GetBox(context.Context, oid.Address) (*accessbox.Box, error)
+		GetBox(context.Context, accessbox.AccessKeyID) (*accessbox.Box, error)
 		Put(context.Context, cid.ID, user.ID, *accessbox.AccessBox, time.Time, ...*keys.PublicKey) (oid.Address, error)
 	}
 
@@ -30,6 +33,7 @@ type (
 		neoFS    NeoFS
 		cache    *cache.AccessBoxCache
 		resolver session.NNSResolver
+		contract AccessBoxContractReader
 	}
 )
 
@@ -69,6 +73,14 @@ type NeoFS interface {
 	ReadObject(context.Context, oid.Address) ([]byte, *object.Object, error)
 }
 
+// AccessBoxContractReader reads access boxes from the Access Box contract.
+// It is satisfied by accessbox.ContractReader generated from the contract
+// manifest.
+type AccessBoxContractReader interface {
+	Get(id, key []byte) ([]byte, error)
+	GetInfo(id []byte) (*rpcaccessbox.AccessboxRecord, error)
+}
+
 const (
 	attributeNamespace = "namespace"
 )
@@ -78,21 +90,57 @@ var (
 	ErrEmptyPublicKeys = errors.New("HCS public keys could not be empty")
 	// ErrEmptyBearerToken is returned when no bearer token is provided.
 	ErrEmptyBearerToken = errors.New("bearer token could not be empty")
-	// ErrInvalidAccessBox is returned when the object is not an access box
+	// ErrInvalidAccessBox is returned when data is not an access box
 	// usable by this gateway: missing, unreadable, malformed or issued for
 	// other gateways.
 	ErrInvalidAccessBox = errors.New("invalid access box")
+	// ErrAccessBoxContractUnavailable is returned when a contract access-box ID
+	// is used but the gateway was not configured with an Access Box contract
+	// reader.
+	ErrAccessBoxContractUnavailable = errors.New("access box contract reader is unavailable")
+	// ErrNeoFSUnavailable is returned when a legacy access-box ID is used but
+	// no NeoFS client is configured.
+	ErrNeoFSUnavailable = errors.New("NeoFS client is unavailable")
 )
 
-var _ = New
+// New creates a Credentials instance that can read both legacy NeoFS-object
+// access boxes and Access Box contract records.
+func New(neoFS NeoFS, key *keys.PrivateKey, config *cache.Config, resolver session.NNSResolver, contract AccessBoxContractReader) Credentials {
+	// A nil *rpcaccessbox.ContractReader becomes a non-nil interface when it is
+	// passed by ResolvedContracts. Normalize it here so contract IDs report the
+	// documented unavailable-reader error instead of panicking on GetInfo.
+	if reader, ok := contract.(*rpcaccessbox.ContractReader); ok && reader == nil {
+		contract = nil
+	}
 
-// New creates a new Credentials instance using the given cli and key.
-func New(neoFS NeoFS, key *keys.PrivateKey, config *cache.Config, resolver session.NNSResolver) Credentials {
-	return &cred{neoFS: neoFS, key: key, cache: cache.NewAccessBoxCache(config), resolver: resolver}
+	return &cred{neoFS: neoFS, key: key, cache: cache.NewAccessBoxCache(config), resolver: resolver, contract: contract}
 }
 
-func (c *cred) GetBox(ctx context.Context, addr oid.Address) (*accessbox.Box, error) {
-	cachedBox := c.cache.Get(addr)
+// GetBox reads an access box from the storage selected by id.
+func (c *cred) GetBox(ctx context.Context, id accessbox.AccessKeyID) (*accessbox.Box, error) {
+	switch id.Source() {
+	case accessbox.AccessKeyIDSourceLegacy:
+		addr, ok := id.LegacyAddress()
+		if !ok {
+			return nil, fmt.Errorf("%w: invalid legacy access-key ID", ErrInvalidAccessBox)
+		}
+
+		return c.getLegacyBox(ctx, addr)
+	case accessbox.AccessKeyIDSourceContract:
+		contractID, ok := id.ContractID()
+		if !ok {
+			return nil, fmt.Errorf("%w: invalid contract access-key ID", ErrInvalidAccessBox)
+		}
+
+		return c.getContractBox(contractID)
+	default:
+		return nil, fmt.Errorf("%w: unsupported access-key ID source %q", ErrInvalidAccessBox, id.Source())
+	}
+}
+
+func (c *cred) getLegacyBox(ctx context.Context, addr oid.Address) (*accessbox.Box, error) {
+	cacheKey := cache.LegacyAccessBoxCacheKey(addr)
+	cachedBox := c.cache.Get(cacheKey)
 	if cachedBox != nil {
 		return cachedBox, nil
 	}
@@ -112,14 +160,94 @@ func (c *cred) GetBox(ctx context.Context, addr oid.Address) (*accessbox.Box, er
 
 	cachedBox.Namespace = namespace
 
-	if err = c.cache.Put(addr, cachedBox); err != nil {
+	if err = c.cache.Put(cacheKey, cachedBox); err != nil {
 		return nil, fmt.Errorf("put box into cache: %w", err)
 	}
 
 	return cachedBox, nil
 }
 
+func (c *cred) getContractBox(id []byte) (*accessbox.Box, error) {
+	if c.contract == nil {
+		return nil, ErrAccessBoxContractUnavailable
+	}
+
+	cacheKey := cache.ContractAccessBoxCacheKey(id)
+	if cachedBox := c.cache.Get(cacheKey); cachedBox != nil {
+		return cachedBox, nil
+	}
+
+	record, err := c.contract.GetInfo(id)
+	if err != nil {
+		if errors.Is(err, unwrap.ErrNull) {
+			return nil, fmt.Errorf("get access box info: %w", ErrInvalidAccessBox)
+		}
+		return nil, fmt.Errorf("get access box info: %w", err)
+	}
+	if record == nil {
+		return nil, fmt.Errorf("get access box info: %w", ErrInvalidAccessBox)
+	}
+	if !bytes.Equal(record.ID, id) {
+		return nil, fmt.Errorf("get access box info: %w: ID mismatch", ErrInvalidAccessBox)
+	}
+	if record.Category != accessbox.S3ContractCategory {
+		return nil, fmt.Errorf("get access box info: %w: category %q", ErrInvalidAccessBox, record.Category)
+	}
+
+	expiresAt, err := accessBoxContractExpiry(record, time.Now())
+	if err != nil {
+		return nil, fmt.Errorf("get access box info: %w", err)
+	}
+
+	data, err := c.contract.Get(id, c.key.PublicKey().Bytes())
+	if err != nil {
+		if errors.Is(err, unwrap.ErrNull) {
+			return nil, fmt.Errorf("get access box: %w", ErrInvalidAccessBox)
+		}
+		return nil, fmt.Errorf("get access box: %w", err)
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("get access box: %w", ErrInvalidAccessBox)
+	}
+
+	var entry accessbox.S3ContractEntry
+	if err = entry.Unmarshal(data); err != nil {
+		return nil, fmt.Errorf("unmarshal access box: %w: %w", ErrInvalidAccessBox, err)
+	}
+
+	box, err := entry.GetBox(c.key, c.resolver)
+	if err != nil {
+		if !errors.Is(err, accessbox.ErrAuthorityCheck) {
+			err = fmt.Errorf("%w: %w", ErrInvalidAccessBox, err)
+		}
+		return nil, fmt.Errorf("get box: %w", err)
+	}
+
+	if err = c.cache.PutUntil(cacheKey, box, expiresAt); err != nil {
+		return nil, fmt.Errorf("put box into cache: %w", err)
+	}
+
+	return box, nil
+}
+
+func accessBoxContractExpiry(record *rpcaccessbox.AccessboxRecord, now time.Time) (time.Time, error) {
+	if record.ExpiresAt == nil || !record.ExpiresAt.IsInt64() {
+		return time.Time{}, fmt.Errorf("%w: invalid expiry", ErrInvalidAccessBox)
+	}
+
+	expiresAt := time.UnixMilli(record.ExpiresAt.Int64())
+	if !expiresAt.After(now) {
+		return time.Time{}, fmt.Errorf("%w: expired", ErrInvalidAccessBox)
+	}
+
+	return expiresAt, nil
+}
+
 func (c *cred) getAccessBox(ctx context.Context, addr oid.Address) (*accessbox.AccessBox, string, error) {
+	if c.neoFS == nil {
+		return nil, "", ErrNeoFSUnavailable
+	}
+
 	data, head, err := c.neoFS.ReadObject(ctx, addr)
 	if err != nil {
 		if errors.Is(err, apistatus.ErrObjectNotFound) ||
