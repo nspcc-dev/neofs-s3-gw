@@ -229,8 +229,9 @@ Requires a separate entity to generate/upload data daily.
 
 Methods below are related to AWS SSE-S3 and SSE-KMS encryption. S3 gateway supports SSE-C only for now.
 Object uploads requesting SSE-S3 or SSE-KMS (`x-amz-server-side-encryption` and the related KMS headers or
-POST form fields) are answered with `422 UnsupportedEncryption`. `PostObject` doesn't support SSE-C either and answers
-the same way.
+POST form fields) are answered with `422 UnsupportedEncryption`. `PostObject` takes SSE-C parameters from the form
+fields only, as they are checked against the POST policy. SSE-C headers on a POST request are answered with
+`400 InvalidArgument`.
 
 |    | Method                 | Comments |
 |----|------------------------|----------|
