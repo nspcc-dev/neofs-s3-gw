@@ -3,14 +3,18 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -511,6 +515,103 @@ func TestPutObjectStandardHeadersRoundTrip(t *testing.T) {
 		require.Equal(t, value, w.Header().Get(name), name)
 		require.Empty(t, w.Header().Get(api.MetadataPrefix+name), "%s must not be mirrored as user metadata", name)
 	}
+}
+
+func TestPutObjectChecksumRoundTrip(t *testing.T) {
+	const content = "content"
+
+	var (
+		sha  = sha256.Sum256([]byte(content))
+		sums = map[string]string{
+			api.AmzChecksumCRC32:  base64.StdEncoding.EncodeToString(binary.BigEndian.AppendUint32(nil, crc32.ChecksumIEEE([]byte(content)))),
+			api.AmzChecksumSHA256: base64.StdEncoding.EncodeToString(sha[:]),
+		}
+		allHeaders = append(slices.Clone(api.ChecksumObjectHeaders), api.AmzChecksumType)
+	)
+
+	put := func(t *testing.T, hc *handlerContext, bktName, objName string, header map[string]string, encrypted bool) http.Header {
+		w, r := prepareTestPayloadRequest(hc, bktName, objName, strings.NewReader(content))
+		setHeaders(r, header)
+		if encrypted {
+			setEncryptHeaders(r)
+		}
+		hc.Handler().PutObjectHandler(w, r)
+		assertStatus(t, w, http.StatusOK)
+		return w.Header()
+	}
+
+	read := func(t *testing.T, hc *handlerContext, bktName, objName string, header map[string]string, encrypted bool) []http.Header {
+		var res []http.Header
+		for _, handle := range []func(http.ResponseWriter, *http.Request){hc.Handler().HeadObjectHandler, hc.Handler().GetObjectHandler} {
+			w, r := prepareTestRequest(hc, bktName, objName, nil)
+			setHeaders(r, header)
+			if encrypted {
+				setEncryptHeaders(r)
+			}
+			handle(w, r)
+			require.Less(t, w.Code, http.StatusMultipleChoices)
+			res = append(res, w.Header())
+		}
+		return res
+	}
+
+	requireNoChecksums := func(t *testing.T, h http.Header) {
+		for _, name := range allHeaders {
+			require.Empty(t, h.Get(name), name)
+		}
+	}
+
+	t.Run("with checksums", func(t *testing.T) {
+		hc := prepareHandlerContext(t)
+		bktName, objName := "bucket-checksum", "obj"
+		createTestBucket(hc, bktName)
+
+		h := put(t, hc, bktName, objName, sums, false)
+		for name, value := range sums {
+			require.Equal(t, value, h.Get(name), name)
+		}
+		require.Equal(t, "FULL_OBJECT", h.Get(api.AmzChecksumType))
+		require.Empty(t, h.Get(api.AmzChecksumCRC32C))
+
+		for _, h = range read(t, hc, bktName, objName, map[string]string{api.AmzChecksumMode: "ENABLED"}, false) {
+			for name, value := range sums {
+				require.Equal(t, value, h.Get(name), name)
+				require.Empty(t, h.Get(api.MetadataPrefix+name), "%s must not be mirrored as user metadata", name)
+			}
+			require.Equal(t, "FULL_OBJECT", h.Get(api.AmzChecksumType))
+			require.Empty(t, h.Get(api.AmzChecksumCRC32C))
+		}
+
+		for _, h = range read(t, hc, bktName, objName, nil, false) {
+			requireNoChecksums(t, h)
+		}
+
+		for _, h = range read(t, hc, bktName, objName, map[string]string{api.AmzChecksumMode: "ENABLED", "Range": "bytes=0-2"}, false) {
+			requireNoChecksums(t, h)
+		}
+	})
+
+	t.Run("without checksums", func(t *testing.T) {
+		hc := prepareHandlerContext(t)
+		bktName, objName := "bucket-no-checksum", "obj"
+		createTestBucket(hc, bktName)
+
+		requireNoChecksums(t, put(t, hc, bktName, objName, nil, false))
+		for _, h := range read(t, hc, bktName, objName, map[string]string{api.AmzChecksumMode: "ENABLED"}, false) {
+			requireNoChecksums(t, h)
+		}
+	})
+
+	t.Run("SSE-C", func(t *testing.T) {
+		hc := prepareHandlerContext(t)
+		bktName, objName := "bucket-checksum-ssec", "obj"
+		createTestBucket(hc, bktName)
+
+		requireNoChecksums(t, put(t, hc, bktName, objName, sums, true))
+		for _, h := range read(t, hc, bktName, objName, map[string]string{api.AmzChecksumMode: "ENABLED"}, true) {
+			requireNoChecksums(t, h)
+		}
+	})
 }
 
 // failAtEOF returns err instead of io.EOF, as body checks do.

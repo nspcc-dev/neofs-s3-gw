@@ -8,6 +8,7 @@ This document outlines major changes between releases.
 - Support for `STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` uploads (#1399)
 - SSE-C support in `PostObject` (#1433)
 - Read S3 access boxes from the `accessbox.neofs` contract (#1366)
+- `x-amz-checksum-*` headers of `PutObject` stored and returned by `PutObject`, `GetObject` and `HeadObject` (#1434)
 
 ### Changed
 - `s3-authmate issue-secret --contract-access-box` stores issued credentials in the `accessbox.neofs` contract (#1366)

@@ -44,14 +44,7 @@ var (
 
 	// bodyChecksums are the headers carrying a checksum of the request body, in
 	// the order they are checked.
-	bodyChecksums = []string{
-		ContentMD5,
-		"X-Amz-Checksum-Crc32",
-		"X-Amz-Checksum-Crc32c",
-		"X-Amz-Checksum-Crc64nvme",
-		"X-Amz-Checksum-Sha1",
-		"X-Amz-Checksum-Sha256",
-	}
+	bodyChecksums = append([]string{ContentMD5}, ChecksumObjectHeaders...)
 )
 
 // countBody wraps request body to account bytes read from it.
