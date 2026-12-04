@@ -63,6 +63,7 @@ This document outlines major changes between releases.
 - github.com/nspcc-dev/neofs-contract v0.28.0 => v0.29.0 (#1439)
 - github.com/aws/aws-sdk-go-v2 v1.48.0 => v1.49.0 (#1439)
 - github.com/aws/aws-sdk-go-v2/credentials v1.21.1 => v1.21.7 (#1439)
+- github.com/labstack/echo/v4 v4.16.5 => v4.16.6 (#1439)
 
 ### Removed
 
