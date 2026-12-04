@@ -352,10 +352,10 @@ func (h *handler) GetObjectHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func checkPreconditions(info *data.ObjectInfo, args *conditionalArgs) error {
-	if len(args.IfMatch) > 0 && args.IfMatch != info.HashSum {
+	if len(args.IfMatch) > 0 && !etagListMatches(args.IfMatch, info.HashSum, true) {
 		return s3errors.GetAPIError(s3errors.ErrPreconditionFailed)
 	}
-	if len(args.IfNoneMatch) > 0 && args.IfNoneMatch == info.HashSum {
+	if len(args.IfNoneMatch) > 0 && etagListMatches(args.IfNoneMatch, info.HashSum, false) {
 		return s3errors.GetAPIError(s3errors.ErrNotModified)
 	}
 	if args.IfModifiedSince != nil && info.Created.Before(*args.IfModifiedSince) {
