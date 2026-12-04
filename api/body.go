@@ -147,6 +147,24 @@ func (c *checksumReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// BodyTrailer returns the checksum trailer of an aws-chunked body, see
+// [v4.NewChunkedReaderWithTrail]. Its value is set once the body is read and
+// verified. It returns nil for bodies without a trailer.
+func BodyTrailer(body io.Reader) http.Header {
+	for {
+		switch b := body.(type) {
+		case *bodyReader:
+			body = b.ReadCloser
+		case *checksumReader:
+			body = b.ReadCloser
+		case interface{ Trailer() http.Header }:
+			return b.Trailer()
+		default:
+			return nil
+		}
+	}
+}
+
 // readWholeBody reads the whole body before h: payload checks fail at the end
 // of the body, which XML and JSON decoders may never read. Bodies over
 // [limits.MaxDocumentBodySize] are rejected.
