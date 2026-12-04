@@ -26,7 +26,12 @@ type (
 	}
 
 	Checksum struct {
-		ChecksumSHA256 string `xml:"ChecksumSHA256,omitempty"`
+		ChecksumCRC32     string `xml:"ChecksumCRC32,omitempty"`
+		ChecksumCRC32C    string `xml:"ChecksumCRC32C,omitempty"`
+		ChecksumCRC64NVME string `xml:"ChecksumCRC64NVME,omitempty"`
+		ChecksumSHA1      string `xml:"ChecksumSHA1,omitempty"`
+		ChecksumSHA256    string `xml:"ChecksumSHA256,omitempty"`
+		ChecksumType      string `xml:"ChecksumType,omitempty"`
 	}
 
 	ObjectParts struct {
@@ -194,7 +199,7 @@ func encodeToObjectAttributesResponse(ctx context.Context, info *data.ObjectInfo
 		case objectSize:
 			resp.ObjectSize = info.Size
 		case checksum:
-			resp.Checksum = &Checksum{ChecksumSHA256: info.HashSum}
+			resp.Checksum = objectChecksum(info)
 		case objectParts:
 			if p.MultipartPartsGetter == nil {
 				resp.ObjectParts = nil
@@ -277,4 +282,24 @@ func formUploadAttributes(ctx context.Context, bktInfo *data.BucketInfo, partInf
 	res.Parts = parts
 
 	return res, nil
+}
+
+// objectChecksum returns the checksums stored with an object, see
+// writeChecksumHeaders. Objects without them get the ETag as SHA256.
+func objectChecksum(info *data.ObjectInfo) *Checksum {
+	res := &Checksum{
+		ChecksumCRC32:     info.Headers[api.AmzChecksumCRC32],
+		ChecksumCRC32C:    info.Headers[api.AmzChecksumCRC32C],
+		ChecksumCRC64NVME: info.Headers[api.AmzChecksumCRC64NVME],
+		ChecksumSHA1:      info.Headers[api.AmzChecksumSHA1],
+		ChecksumSHA256:    info.Headers[api.AmzChecksumSHA256],
+	}
+
+	if *res == (Checksum{}) {
+		return &Checksum{ChecksumSHA256: info.HashSum}
+	}
+
+	res.ChecksumType = "FULL_OBJECT"
+
+	return res
 }
