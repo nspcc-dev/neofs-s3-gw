@@ -59,6 +59,7 @@ This document outlines major changes between releases.
 - google.golang.org/grpc v1.83.2 => v1.85.0 (#1416)
 - github.com/labstack/echo/v4 v4.16.1 => v4.16.5 (#1416)
 - github.com/nspcc-dev/neofs-sdk-go v1.0.0-rc.24 => v1.0.0-rc.25.0.20261204074533-679f5e5055d3 (#1439)
+- github.com/nspcc-dev/neo-go v0.123.0 => v0.124.0 (#1439)
 
 ### Removed
 

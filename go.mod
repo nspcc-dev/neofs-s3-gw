@@ -14,7 +14,7 @@ require (
 	github.com/minio/crc64nvme v1.1.1
 	github.com/minio/sio v0.5.1
 	github.com/nats-io/nats.go v1.56.0
-	github.com/nspcc-dev/neo-go v0.123.0
+	github.com/nspcc-dev/neo-go v0.124.0
 	github.com/nspcc-dev/neofs-contract v0.28.0
 	github.com/nspcc-dev/neofs-sdk-go v1.0.0-rc.25.0.20261204074533-679f5e5055d3
 	github.com/prometheus/client_golang v1.25.0
