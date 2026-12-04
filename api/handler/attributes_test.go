@@ -1,6 +1,9 @@
 package handler
 
 import (
+	"bytes"
+	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -41,4 +44,53 @@ func getObjectAttributes(hc *handlerContext, bktName, objName string, attrs ...s
 	parseTestResponse(hc.t, w, result)
 
 	return result
+}
+
+func TestGetObjectAttributesChecksum(t *testing.T) {
+	hc := prepareHandlerContext(t)
+	bktName := "bucket-attributes-checksum"
+	createTestBucket(hc, bktName)
+
+	payload := []byte("content")
+
+	t.Run("header", func(t *testing.T) {
+		var (
+			crc32Value  = checksumOf(api.AmzChecksumCRC32, payload)
+			sha256Value = checksumOf(api.AmzChecksumSHA256, payload)
+		)
+
+		w, r := prepareTestPayloadRequest(hc, bktName, "header", bytes.NewReader(payload))
+		r.Header.Set(api.AmzChecksumCRC32, crc32Value)
+		r.Header.Set(api.AmzChecksumSHA256, sha256Value)
+		hc.Handler().PutObjectHandler(w, r)
+		assertStatus(t, w, http.StatusOK)
+
+		result := getObjectAttributes(hc, bktName, "header", checksum)
+		require.Equal(t, &Checksum{
+			ChecksumCRC32:  crc32Value,
+			ChecksumSHA256: sha256Value,
+			ChecksumType:   "FULL_OBJECT",
+		}, result.Checksum)
+	})
+
+	t.Run("trailer", func(t *testing.T) {
+		value := checksumOf(api.AmzChecksumCRC64NVME, payload)
+
+		w, r := prepareTestPayloadRequest(hc, bktName, "trailer", nil)
+		r.Body = unsignedTrailerBody(t, payload, "x-amz-checksum-crc64nvme:"+value)
+		r.Header.Set("X-Amz-Trailer", "x-amz-checksum-crc64nvme")
+		r.Header.Set("X-Amz-Decoded-Content-Length", strconv.Itoa(len(payload)))
+		hc.Handler().PutObjectHandler(w, r)
+		assertStatus(t, w, http.StatusOK)
+
+		result := getObjectAttributes(hc, bktName, "trailer", checksum)
+		require.Equal(t, &Checksum{ChecksumCRC64NVME: value, ChecksumType: "FULL_OBJECT"}, result.Checksum)
+	})
+
+	t.Run("without checksum", func(t *testing.T) {
+		putObject(t, hc, bktName, "plain")
+
+		result := getObjectAttributes(hc, bktName, "plain", checksum, eTag)
+		require.Equal(t, &Checksum{ChecksumSHA256: result.ETag}, result.Checksum)
+	})
 }

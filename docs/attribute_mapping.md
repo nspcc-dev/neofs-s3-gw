@@ -69,6 +69,28 @@ Where the headers are taken from:
 
 These attributes are system metadata, they are never returned as `X-Amz-Meta-*`.
 
+### Checksums
+
+The `X-Amz-Checksum-Crc32`, `X-Amz-Checksum-Crc32c`, `X-Amz-Checksum-Crc64nvme`,
+`X-Amz-Checksum-Sha1` and `X-Amz-Checksum-Sha256` checksums of a `PutObject` request,
+sent as headers or in a trailer (`X-Amz-Trailer`), are checked against the payload
+and stored as attributes named exactly like the header. They are returned by
+`PutObject`, by `GetObjectAttributes` with `Checksum` and, if the request has
+`X-Amz-Checksum-Mode: ENABLED` and no `Range`, by `GetObject` and `HeadObject`,
+together with `X-Amz-Checksum-Type: FULL_OBJECT`.
+
+An object attribute can't be set after its payload is streamed, while a trailer
+comes after the payload. So the payload of an upload with a trailer is read by the
+gateway first: up to the maximum object size it is stored as one object, a larger
+one is split by the gateway with the parent header written last.
+
+`UploadPart` returns the checksums of the part, they are not stored yet.
+
+They are not stored for SSE-C objects, multipart uploads and `PostObject`.
+`CopyObject` keeps them with the `COPY` metadata directive and drops them with
+`REPLACE`.
+They are system metadata too.
+
 ### User metadata
 
 Each `X-Amz-Meta-<name>` request header is stored as an attribute with the

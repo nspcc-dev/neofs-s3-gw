@@ -3,18 +3,26 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/nspcc-dev/neofs-s3-gw/api"
 	v4 "github.com/nspcc-dev/neofs-s3-gw/api/auth/signer/v4"
 	"github.com/nspcc-dev/neofs-s3-gw/api/data"
@@ -508,6 +516,344 @@ func TestPutObjectStandardHeadersRoundTrip(t *testing.T) {
 		require.Equal(t, value, w.Header().Get(name), name)
 		require.Empty(t, w.Header().Get(api.MetadataPrefix+name), "%s must not be mirrored as user metadata", name)
 	}
+}
+
+func TestPutObjectChecksumRoundTrip(t *testing.T) {
+	const content = "content"
+
+	var (
+		sha  = sha256.Sum256([]byte(content))
+		sums = map[string]string{
+			api.AmzChecksumCRC32:  base64.StdEncoding.EncodeToString(binary.BigEndian.AppendUint32(nil, crc32.ChecksumIEEE([]byte(content)))),
+			api.AmzChecksumSHA256: base64.StdEncoding.EncodeToString(sha[:]),
+		}
+		allHeaders = append(slices.Clone(api.ChecksumObjectHeaders), api.AmzChecksumType)
+	)
+
+	put := func(t *testing.T, hc *handlerContext, bktName, objName string, header map[string]string, encrypted bool) http.Header {
+		w, r := prepareTestPayloadRequest(hc, bktName, objName, strings.NewReader(content))
+		setHeaders(r, header)
+		if encrypted {
+			setEncryptHeaders(r)
+		}
+		hc.Handler().PutObjectHandler(w, r)
+		assertStatus(t, w, http.StatusOK)
+		return w.Header()
+	}
+
+	read := func(t *testing.T, hc *handlerContext, bktName, objName string, header map[string]string, encrypted bool) []http.Header {
+		var res []http.Header
+		for _, handle := range []func(http.ResponseWriter, *http.Request){hc.Handler().HeadObjectHandler, hc.Handler().GetObjectHandler} {
+			w, r := prepareTestRequest(hc, bktName, objName, nil)
+			setHeaders(r, header)
+			if encrypted {
+				setEncryptHeaders(r)
+			}
+			handle(w, r)
+			require.Less(t, w.Code, http.StatusMultipleChoices)
+			res = append(res, w.Header())
+		}
+		return res
+	}
+
+	requireNoChecksums := func(t *testing.T, h http.Header) {
+		for _, name := range allHeaders {
+			require.Empty(t, h.Get(name), name)
+		}
+	}
+
+	t.Run("with checksums", func(t *testing.T) {
+		hc := prepareHandlerContext(t)
+		bktName, objName := "bucket-checksum", "obj"
+		createTestBucket(hc, bktName)
+
+		h := put(t, hc, bktName, objName, sums, false)
+		for name, value := range sums {
+			require.Equal(t, value, h.Get(name), name)
+		}
+		require.Equal(t, "FULL_OBJECT", h.Get(api.AmzChecksumType))
+		require.Empty(t, h.Get(api.AmzChecksumCRC32C))
+
+		for _, h = range read(t, hc, bktName, objName, map[string]string{api.AmzChecksumMode: "ENABLED"}, false) {
+			for name, value := range sums {
+				require.Equal(t, value, h.Get(name), name)
+				require.Empty(t, h.Get(api.MetadataPrefix+name), "%s must not be mirrored as user metadata", name)
+			}
+			require.Equal(t, "FULL_OBJECT", h.Get(api.AmzChecksumType))
+			require.Empty(t, h.Get(api.AmzChecksumCRC32C))
+		}
+
+		for _, h = range read(t, hc, bktName, objName, nil, false) {
+			requireNoChecksums(t, h)
+		}
+
+		for _, h = range read(t, hc, bktName, objName, map[string]string{api.AmzChecksumMode: "ENABLED", "Range": "bytes=0-2"}, false) {
+			requireNoChecksums(t, h)
+		}
+	})
+
+	t.Run("without checksums", func(t *testing.T) {
+		hc := prepareHandlerContext(t)
+		bktName, objName := "bucket-no-checksum", "obj"
+		createTestBucket(hc, bktName)
+
+		requireNoChecksums(t, put(t, hc, bktName, objName, nil, false))
+		for _, h := range read(t, hc, bktName, objName, map[string]string{api.AmzChecksumMode: "ENABLED"}, false) {
+			requireNoChecksums(t, h)
+		}
+	})
+
+	t.Run("SSE-C", func(t *testing.T) {
+		hc := prepareHandlerContext(t)
+		bktName, objName := "bucket-checksum-ssec", "obj"
+		createTestBucket(hc, bktName)
+
+		requireNoChecksums(t, put(t, hc, bktName, objName, sums, true))
+		for _, h := range read(t, hc, bktName, objName, map[string]string{api.AmzChecksumMode: "ENABLED"}, true) {
+			requireNoChecksums(t, h)
+		}
+	})
+}
+
+// checksumOf returns the base64 x-amz-checksum-* value of payload.
+func checksumOf(name string, payload []byte) string {
+	h := v4.NewChecksumHash(name)
+	h.Write(payload)
+	return base64.StdEncoding.EncodeToString(h.Sum(nil))
+}
+
+// unsignedTrailerBody returns payload in the STREAMING-UNSIGNED-PAYLOAD-TRAILER
+// encoding, ending with the trailer line.
+func unsignedTrailerBody(t *testing.T, payload []byte, trailer string) io.ReadCloser {
+	var buf bytes.Buffer
+	for chunk := range slices.Chunk(payload, 64) {
+		_, _ = fmt.Fprintf(&buf, "%x\r\n%s\r\n", len(chunk), chunk)
+	}
+	_, _ = fmt.Fprintf(&buf, "0\r\n%s\r\n\r\n", trailer)
+
+	name, _, _ := strings.Cut(trailer, ":")
+	body, err := v4.NewChunkedReaderWithTrail(io.NopCloser(&buf), name)
+	require.NoError(t, err)
+	return body
+}
+
+// signedTrailerBody returns the STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER
+// example of https://docs.aws.amazon.com/AmazonS3/latest/API/sigv4-streaming-trailers.html,
+// its payload and checksum.
+func signedTrailerBody(t *testing.T) (io.ReadCloser, []byte, string) {
+	const (
+		seed      = "106e2a8a18243abcf37539882f36619c00e2dfc72633413f02d3b74544bfeb8e"
+		chunkOne  = "10000;chunk-signature=b474d8862b1487a5145d686f57f013e54db672cee1c953b3010fb58501ef5aa2\r\n"
+		chunkTwo  = "400;chunk-signature=1c1344b170168f8e65b41376b44b20fe354e373826ccbbe2c1d40a8cae51e5c7\r\n"
+		chunkLast = "0;chunk-signature=2ca2aba2005185cf7159c6277faf83795951dd77a3a99e6e65d5c9f85863f992\r\n"
+		checksum  = "sOO8/Q=="
+		trailer   = "x-amz-checksum-crc32c:" + checksum + "\r\nx-amz-trailer-signature:d81f82fc3505edab99d459891051a732e8730629a2e4a59689829ca17fe2e435\r\n\r\n"
+	)
+
+	payload := bytes.Repeat([]byte{'a'}, 65536+1024)
+
+	var buf bytes.Buffer
+	buf.WriteString(chunkOne)
+	buf.Write(payload[:65536])
+	buf.WriteString("\r\n" + chunkTwo)
+	buf.Write(payload[65536:])
+	buf.WriteString("\r\n" + chunkLast + trailer)
+
+	seedSignature, err := hex.DecodeString(seed)
+	require.NoError(t, err)
+
+	creds := aws.Credentials{AccessKeyID: "AKIAIOSFODNN7EXAMPLE", SecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"}
+	signer := v4.NewChunkSigner("us-east-1", "s3", seedSignature, time.Date(2013, 5, 24, 0, 0, 0, 0, time.UTC), creds)
+
+	body, err := v4.NewChunkedReaderWithSignedTrail(io.NopCloser(&buf), signer, "x-amz-checksum-crc32c")
+	require.NoError(t, err)
+	return body, payload, checksum
+}
+
+func TestPutObjectTrailerChecksum(t *testing.T) {
+	put := func(t *testing.T, hc *handlerContext, bktName, objName string, body io.ReadCloser, size int, trailer string, encrypted bool) *httptest.ResponseRecorder {
+		w, r := prepareTestPayloadRequest(hc, bktName, objName, nil)
+		r.Body = body
+		r.Header.Set("X-Amz-Trailer", trailer)
+		r.Header.Set("X-Amz-Decoded-Content-Length", strconv.Itoa(size))
+		if encrypted {
+			setEncryptHeaders(r)
+		}
+		hc.Handler().PutObjectHandler(w, r)
+		return w
+	}
+
+	// read returns HeadObject and GetObject responses with x-amz-checksum-mode: ENABLED.
+	read := func(t *testing.T, hc *handlerContext, bktName, objName string, payload []byte, encrypted bool) []http.Header {
+		var res []http.Header
+		for i, handle := range []func(http.ResponseWriter, *http.Request){hc.Handler().HeadObjectHandler, hc.Handler().GetObjectHandler} {
+			w, r := prepareTestRequest(hc, bktName, objName, nil)
+			r.Header.Set(api.AmzChecksumMode, "ENABLED")
+			if encrypted {
+				setEncryptHeaders(r)
+			}
+			handle(w, r)
+			assertStatus(t, w, http.StatusOK)
+			if i == 1 {
+				require.Equal(t, string(payload), w.Body.String())
+			}
+			res = append(res, w.Header())
+		}
+		return res
+	}
+
+	requireChecksum := func(t *testing.T, h http.Header, name, value string) {
+		require.Equal(t, value, h.Get(name), name)
+		require.Equal(t, "FULL_OBJECT", h.Get(api.AmzChecksumType))
+		for _, other := range api.ChecksumObjectHeaders {
+			if other != name {
+				require.Empty(t, h.Get(other), other)
+			}
+		}
+	}
+
+	t.Run("unsigned", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			size          int
+			maxObjectSize int64
+		}{
+			{name: "single object", size: 1000},
+			{name: "empty", size: 0},
+			{name: "split", size: 1000, maxObjectSize: 64},
+			{name: "split, multiple of chunk", size: 1024, maxObjectSize: 64},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				hc := prepareHandlerContext(t)
+				if tc.maxObjectSize > 0 {
+					hc.tp.SetMaxObjectSize(tc.maxObjectSize)
+				}
+				bktName, objName := "bucket-trailer", "obj"
+				createTestBucket(hc, bktName)
+
+				var (
+					payload = bytes.Repeat([]byte("0123456789"), tc.size/10+1)[:tc.size]
+					value   = checksumOf(api.AmzChecksumCRC64NVME, payload)
+					sha     = sha256.Sum256(payload)
+					before  = len(hc.tp.Objects())
+				)
+
+				w := put(t, hc, bktName, objName, unsignedTrailerBody(t, payload, "x-amz-checksum-crc64nvme:"+value), tc.size, "x-amz-checksum-crc64nvme", false)
+				assertStatus(t, w, http.StatusOK)
+				requireChecksum(t, w.Header(), api.AmzChecksumCRC64NVME, value)
+				require.Equal(t, hex.EncodeToString(sha[:]), strings.Trim(w.Header().Get(api.ETag), `"`))
+
+				stored := len(hc.tp.Objects()) - before
+				if tc.maxObjectSize > 0 {
+					require.Greater(t, stored, 1, "payload over the object size must be split")
+				} else {
+					require.Equal(t, 1, stored)
+				}
+
+				for _, h := range read(t, hc, bktName, objName, payload, false) {
+					requireChecksum(t, h, api.AmzChecksumCRC64NVME, value)
+					require.Equal(t, hex.EncodeToString(sha[:]), strings.Trim(h.Get(api.ETag), `"`))
+				}
+			})
+		}
+	})
+
+	t.Run("signed", func(t *testing.T) {
+		hc := prepareHandlerContext(t)
+		bktName, objName := "bucket-signed-trailer", "obj"
+		createTestBucket(hc, bktName)
+
+		body, payload, value := signedTrailerBody(t)
+		w := put(t, hc, bktName, objName, body, len(payload), "x-amz-checksum-crc32c", false)
+		assertStatus(t, w, http.StatusOK)
+		requireChecksum(t, w.Header(), api.AmzChecksumCRC32C, value)
+
+		for _, h := range read(t, hc, bktName, objName, payload, false) {
+			requireChecksum(t, h, api.AmzChecksumCRC32C, value)
+		}
+	})
+
+	t.Run("checksum mismatch", func(t *testing.T) {
+		hc := prepareHandlerContext(t)
+		bktName, objName := "bucket-trailer-mismatch", "obj"
+		createTestBucket(hc, bktName)
+
+		payload := []byte("content")
+		w := put(t, hc, bktName, objName, unsignedTrailerBody(t, payload, "x-amz-checksum-crc32:"+checksumOf(api.AmzChecksumCRC32, []byte("other"))), len(payload), "x-amz-checksum-crc32", false)
+		require.GreaterOrEqual(t, w.Code, http.StatusBadRequest)
+
+		w, r := prepareTestRequest(hc, bktName, objName, nil)
+		hc.Handler().HeadObjectHandler(w, r)
+		assertStatus(t, w, http.StatusNotFound)
+	})
+
+	t.Run("SSE-C", func(t *testing.T) {
+		hc := prepareHandlerContext(t)
+		bktName, objName := "bucket-trailer-ssec", "obj"
+		createTestBucket(hc, bktName)
+
+		payload := []byte("content")
+		w := put(t, hc, bktName, objName, unsignedTrailerBody(t, payload, "x-amz-checksum-crc32:"+checksumOf(api.AmzChecksumCRC32, payload)), len(payload), "x-amz-checksum-crc32", true)
+		assertStatus(t, w, http.StatusOK)
+
+		for _, h := range append(read(t, hc, bktName, objName, payload, true), w.Header()) {
+			for _, name := range append(slices.Clone(api.ChecksumObjectHeaders), api.AmzChecksumType) {
+				require.Empty(t, h.Get(name), name)
+			}
+		}
+	})
+}
+
+func TestUploadPartChecksum(t *testing.T) {
+	hc := prepareHandlerContext(t)
+	bktName, objName := "bucket-part-checksum", "obj"
+	createTestBucket(hc, bktName)
+
+	payload := []byte("part content")
+
+	upload := func(t *testing.T, num int, body io.ReadCloser, header map[string]string, encrypted bool) http.Header {
+		uploadID := createMultipartUploadBase(hc, bktName, objName, encrypted, nil).UploadID
+
+		query := make(url.Values)
+		query.Set(uploadIDQuery, uploadID)
+		query.Set(partNumberQuery, strconv.Itoa(num))
+
+		w, r := prepareTestRequestWithQuery(hc, bktName, objName, query, payload)
+		if body != nil {
+			r.Body = body
+		}
+		setHeaders(r, header)
+		if encrypted {
+			setEncryptHeaders(r)
+		}
+		hc.Handler().UploadPartHandler(w, r)
+		assertStatus(t, w, http.StatusOK)
+		return w.Header()
+	}
+
+	t.Run("header", func(t *testing.T) {
+		value := checksumOf(api.AmzChecksumSHA1, payload)
+		h := upload(t, 1, nil, map[string]string{api.AmzChecksumSHA1: value}, false)
+		require.Equal(t, value, h.Get(api.AmzChecksumSHA1))
+	})
+
+	t.Run("unsigned trailer", func(t *testing.T) {
+		value := checksumOf(api.AmzChecksumCRC32, payload)
+		body := unsignedTrailerBody(t, payload, "x-amz-checksum-crc32:"+value)
+		h := upload(t, 2, body, map[string]string{"X-Amz-Trailer": "x-amz-checksum-crc32", "X-Amz-Decoded-Content-Length": strconv.Itoa(len(payload))}, false)
+		require.Equal(t, value, h.Get(api.AmzChecksumCRC32))
+	})
+
+	t.Run("signed trailer", func(t *testing.T) {
+		body, signedPayload, value := signedTrailerBody(t)
+		h := upload(t, 1, body, map[string]string{"X-Amz-Trailer": "x-amz-checksum-crc32c", "X-Amz-Decoded-Content-Length": strconv.Itoa(len(signedPayload))}, false)
+		require.Equal(t, value, h.Get(api.AmzChecksumCRC32C))
+	})
+
+	t.Run("SSE-C", func(t *testing.T) {
+		h := upload(t, 1, nil, map[string]string{api.AmzChecksumSHA1: checksumOf(api.AmzChecksumSHA1, payload)}, true)
+		require.Empty(t, h.Get(api.AmzChecksumSHA1))
+	})
 }
 
 // failAtEOF returns err instead of io.EOF, as body checks do.
