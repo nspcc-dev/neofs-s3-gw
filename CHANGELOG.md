@@ -61,6 +61,7 @@ This document outlines major changes between releases.
 - github.com/nspcc-dev/neofs-sdk-go v1.0.0-rc.24 => v1.0.0-rc.25.0.20261204074533-679f5e5055d3 (#1439)
 - github.com/nspcc-dev/neo-go v0.123.0 => v0.124.0 (#1439)
 - github.com/nspcc-dev/neofs-contract v0.28.0 => v0.29.0 (#1439)
+- github.com/aws/aws-sdk-go-v2 v1.48.0 => v1.49.0 (#1439)
 
 ### Removed
 
