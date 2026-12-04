@@ -200,6 +200,7 @@ func prepareContext(t *testing.T, cachesConfig ...*CachesConfig) *testContext {
 			Name:          bktName,
 			Owner:         owner,
 			CID:           bktID,
+			Revision:      initialContainerRevision,
 			Settings:      &data.BucketSettings{Versioning: data.VersioningUnversioned},
 			Notifications: &data.NotificationConfiguration{},
 		},
