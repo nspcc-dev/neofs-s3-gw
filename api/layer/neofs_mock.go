@@ -707,10 +707,18 @@ func (t *TestNeoFS) SearchObjectsV2WithCursor(_ context.Context, cid cid.ID, fil
 	return result, nextCursor, nil
 }
 
-func (t *TestNeoFS) SetContainerAttribute(_ context.Context, id cid.ID, key, value string, _ *session.Token) error {
+func (t *TestNeoFS) SetContainerAttribute(_ context.Context, id cid.ID, key, value string, _ *session.Token, cnrRevision uint64) error {
+	if cnrRevision == 0 {
+		return errors.New("container revision must be positive")
+	}
+
 	cnr, ok := t.containers[id.EncodeToString()]
 	if !ok {
 		return fmt.Errorf("container not found %s", id.EncodeToString())
+	}
+
+	if cnrRevision != cnr.Revision() {
+		return apistatus.ErrContainerRevisionMismatch
 	}
 
 	cnr.SetAttribute(key, value)
@@ -719,10 +727,18 @@ func (t *TestNeoFS) SetContainerAttribute(_ context.Context, id cid.ID, key, val
 	return nil
 }
 
-func (t *TestNeoFS) RemoveContainerAttribute(_ context.Context, id cid.ID, key string, _ *session.Token) error {
+func (t *TestNeoFS) RemoveContainerAttribute(_ context.Context, id cid.ID, key string, _ *session.Token, cnrRevision uint64) error {
+	if cnrRevision == 0 {
+		return errors.New("container revision must be positive")
+	}
+
 	cnr, ok := t.containers[id.EncodeToString()]
 	if !ok {
-		return fmt.Errorf("container not found %s", id.String())
+		return fmt.Errorf("container not found %s", id.EncodeToString())
+	}
+
+	if cnrRevision != cnr.Revision() {
+		return apistatus.ErrContainerRevisionMismatch
 	}
 
 	// The SDK container keeps attributes in a private slice with no removal

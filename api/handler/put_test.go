@@ -295,7 +295,10 @@ func putBucketSettingsBehindCache(t *testing.T, hc *handlerContext, bktInfo *dat
 	payload, err := json.Marshal(settings)
 	require.NoError(t, err)
 
-	require.NoError(t, hc.MockedPool().SetContainerAttribute(hc.Context(), bktInfo.CID, "S3_SETTINGS", string(payload), nil))
+	cnr, err := hc.MockedPool().Container(hc.Context(), bktInfo.CID)
+	require.NoError(t, err)
+
+	require.NoError(t, hc.MockedPool().SetContainerAttribute(hc.Context(), bktInfo.CID, "S3_SETTINGS", string(payload), nil, cnr.Revision()))
 }
 
 func TestPutObjectRetriesOnContainerRevisionMismatch(t *testing.T) {

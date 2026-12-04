@@ -31,7 +31,7 @@ func (n *layer) storeAttribute(ctx context.Context, bktInfo *data.BucketInfo, at
 		return fmt.Errorf("marshal: %w", err)
 	}
 
-	if err = n.neoFS.SetContainerAttribute(ctx, bktInfo.CID, attributeName, string(pl), sessionTokenV2); err != nil {
+	if err = n.neoFS.SetContainerAttribute(ctx, bktInfo.CID, attributeName, string(pl), sessionTokenV2, bktInfo.Revision); err != nil {
 		n.cache.DeleteBucket(bktInfo.Name, bktInfo.Namespace)
 		return fmt.Errorf("could't store %s %s: %w", bktInfo.CID.EncodeToString(), attributeName, err)
 	}
@@ -88,7 +88,7 @@ func (n *layer) DeleteBucketCORS(ctx context.Context, bktInfo *data.BucketInfo) 
 		sessionTokenV2 = boxData.Gate.SessionTokenV2
 	}
 
-	if err = n.neoFS.RemoveContainerAttribute(ctx, bktInfo.CID, attributeCors, sessionTokenV2); err != nil {
+	if err = n.neoFS.RemoveContainerAttribute(ctx, bktInfo.CID, attributeCors, sessionTokenV2, bktInfo.Revision); err != nil {
 		n.cache.DeleteBucket(bktInfo.Name, bktInfo.Namespace)
 		return fmt.Errorf("remove bucket CORS: %w", err)
 	}

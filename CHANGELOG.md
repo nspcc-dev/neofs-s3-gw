@@ -58,10 +58,12 @@ This document outlines major changes between releases.
 - github.com/nats-io/nats.go v1.49.0 => v1.56.0 (#1416)
 - google.golang.org/grpc v1.83.2 => v1.85.0 (#1416)
 - github.com/labstack/echo/v4 v4.16.1 => v4.16.5 (#1416)
+- github.com/nspcc-dev/neofs-sdk-go v1.0.0-rc.24 => v1.0.0-rc.25.0.20261204074533-679f5e5055d3 (#1439)
 
 ### Removed
 
 ### Upgrading from 0.48.1
+This gateway requires NeoFS node 0.59.0.
 
 ## [0.48.1] - 2026-11-02
 
