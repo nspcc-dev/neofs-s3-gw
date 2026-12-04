@@ -236,6 +236,15 @@ func (h *handler) UploadPartHandler(w http.ResponseWriter, r *http.Request) {
 
 	if p.Info.Encryption.Enabled() {
 		addSSECHeaders(w.Header(), r.Header)
+	} else {
+		// The body is read, checksums sent in a trailer are verified.
+		checksums := make(map[string]string)
+		copyChecksumHeaders(checksums, r.Header)
+		copyChecksumHeaders(checksums, api.BodyTrailer(r.Body))
+
+		for name, value := range checksums {
+			w.Header().Set(name, value)
+		}
 	}
 
 	w.Header().Set(api.ETag, hash)

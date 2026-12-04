@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -121,6 +122,9 @@ type (
 		Lock       *data.ObjectLock
 		Encryption encryption.Params
 		Tags       map[string]string
+		// Trailer is the checksum trailer of Reader, see [api.BodyTrailer].
+		// Its checksums are stored with the object.
+		Trailer http.Header
 	}
 
 	DeleteObjectParams struct {

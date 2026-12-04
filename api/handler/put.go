@@ -327,8 +327,10 @@ func (h *handler) putObjectAttempt(w http.ResponseWriter, r *http.Request, attem
 	}
 
 	// Attributes are not encrypted, a checksum would reveal the content.
+	var trailer http.Header
 	if !encryptionParams.Enabled() {
 		copyChecksumHeaders(metadata, r.Header)
+		trailer = api.BodyTrailer(r.Body)
 	}
 
 	cl, err := contentLengthFromRequest(r)
@@ -347,6 +349,7 @@ func (h *handler) putObjectAttempt(w http.ResponseWriter, r *http.Request, attem
 		Header:     metadata,
 		Encryption: encryptionParams,
 		Tags:       tagSet,
+		Trailer:    trailer,
 	}
 
 	params.Lock, err = formObjectLock(r.Context(), bktInfo, bktInfo.Settings.LockConfiguration, r.Header)
