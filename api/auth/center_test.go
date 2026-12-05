@@ -385,6 +385,29 @@ func TestAwsEncodedChunkReaderSignedTrailer(t *testing.T) {
 		require.Equal(t, payload, got)
 	})
 
+	t.Run("trailer", func(t *testing.T) {
+		bad := "x-amz-trailer-signature:" + strings.Repeat("0", 64) + "\r\n"
+
+		for _, tc := range []struct {
+			name, trailer, value string
+		}{
+			{name: "verified", trailer: trailer, value: "sOO8/Q=="},
+			{name: "invalid signature", trailer: bad},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				streamSigner := v4.NewChunkSigner("us-east-1", "s3", seedSignature, ts, awsCreds)
+				chunkedReader, err := v4.NewChunkedReaderWithSignedTrail(body(chunkOne, chunkTwo, chunkLast, checksum, tc.trailer), streamSigner, "x-amz-checksum-crc32c")
+				require.NoError(t, err)
+
+				got := chunkedReader.(interface{ Trailer() http.Header }).Trailer()
+				require.Equal(t, http.Header{"X-Amz-Checksum-Crc32c": nil}, got)
+
+				_, _ = io.Copy(io.Discard, chunkedReader)
+				require.Equal(t, tc.value, got.Get("X-Amz-Checksum-Crc32c"))
+			})
+		}
+	})
+
 	t.Run("invalid trailer signature", func(t *testing.T) {
 		bad := "x-amz-trailer-signature:" + strings.Repeat("0", 64) + "\r\n"
 		_, err := read(t, body(chunkOne, chunkTwo, chunkLast, checksum, bad), "x-amz-checksum-crc32c")
@@ -813,6 +836,18 @@ func TestAwsEncodedChunkReaderWithTrailer(t *testing.T) {
 		require.NoError(t, err)
 
 		require.Equal(t, []byte(objectPayload), payload2.Bytes())
+		require.Equal(t, base64EncodedChecksum, chunkedReader.(interface{ Trailer() http.Header }).Trailer().Get(checksumType))
+	})
+
+	t.Run("checksum mismatch", func(t *testing.T) {
+		bad := strings.Replace(requestPayload, base64EncodedChecksum, base64.StdEncoding.EncodeToString([]byte{1, 2, 3, 4}), 1)
+
+		chunkedReader, err := v4.NewChunkedReaderWithTrail(io.NopCloser(strings.NewReader(bad)), checksumType)
+		require.NoError(t, err)
+
+		_, err = io.Copy(io.Discard, chunkedReader)
+		require.Error(t, err)
+		require.Empty(t, chunkedReader.(interface{ Trailer() http.Header }).Trailer().Get(checksumType))
 	})
 }
 
