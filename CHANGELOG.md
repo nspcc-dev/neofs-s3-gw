@@ -10,6 +10,7 @@ This document outlines major changes between releases.
 - Read S3 access boxes from the `accessbox.neofs` contract (#1366)
 - `x-amz-checksum-*` of `PutObject`, sent as headers or in a trailer, stored and returned by `PutObject`, `GetObject`, `HeadObject` and `GetObjectAttributes` (#1434)
 - `x-amz-checksum-*` returned by `UploadPart` (#1434)
+- `x-amz-checksum-*` form fields of `PostObject` verified, stored and returned like `PutObject` ones (#1434)
 
 ### Changed
 - `s3-authmate issue-secret --contract-access-box` stores issued credentials in the `accessbox.neofs` contract (#1366)
