@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"hash"
 	"io"
 	"net/http"
@@ -103,19 +104,15 @@ func checkBody(r *http.Request, reqInfo *ReqInfo) error {
 			continue
 		}
 
-		var (
-			sum         = newBodyHash(name)
-			digest, err = base64.StdEncoding.DecodeString(values[0])
-		)
-
-		if len(values) > 1 || err != nil || len(digest) != sum.Size() {
+		sum, ok := newBodyChecksum(name, values[0])
+		if len(values) > 1 || !ok {
 			if name == ContentMD5 {
 				return s3errors.GetAPIError(s3errors.ErrInvalidDigest)
 			}
 			return s3errors.GetAPIError(s3errors.ErrInvalidRequest)
 		}
 
-		checksums = append(checksums, bodyChecksum{hash: sum, expected: digest})
+		checksums = append(checksums, sum)
 	}
 
 	if len(checksums) > 0 {
@@ -123,6 +120,45 @@ func checkBody(r *http.Request, reqInfo *ReqInfo) error {
 	}
 
 	return nil
+}
+
+// VerifyChecksums returns a reader of r that fails the last read with
+// ErrBadDigest if the data does not match the base64 checksums, keyed by
+// x-amz-checksum-* header name. A malformed checksum is ErrInvalidRequest.
+func VerifyChecksums(r io.Reader, checksums map[string]string) (io.Reader, error) {
+	var sums []bodyChecksum
+
+	for _, name := range ChecksumObjectHeaders {
+		value, ok := checksums[name]
+		if !ok {
+			continue
+		}
+
+		sum, ok := newBodyChecksum(name, value)
+		if !ok {
+			return nil, fmt.Errorf("invalid %s: %w", name, s3errors.GetAPIError(s3errors.ErrInvalidRequest))
+		}
+		sums = append(sums, sum)
+	}
+
+	if len(sums) == 0 {
+		return r, nil
+	}
+	return &checksumReader{ReadCloser: io.NopCloser(r), checksums: sums}, nil
+}
+
+// newBodyChecksum returns the check of a base64 bodyChecksums header value,
+// false if the value is malformed.
+func newBodyChecksum(name, value string) (bodyChecksum, bool) {
+	var (
+		sum         = newBodyHash(name)
+		digest, err = base64.StdEncoding.DecodeString(value)
+	)
+
+	if err != nil || len(digest) != sum.Size() {
+		return bodyChecksum{}, false
+	}
+	return bodyChecksum{hash: sum, expected: digest}, true
 }
 
 // newBodyHash returns the hash of a bodyChecksums header.
