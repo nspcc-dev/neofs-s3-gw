@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -419,6 +420,130 @@ func TestPostObjectSuccessActionRedirect(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "http://example.com/done?a=b&bucket="+bktName+"&etag=%22"+objInfo.HashSum+"%22&key=dir%2Fobject",
 		w.Header().Get("Location"))
+}
+
+func TestPostObjectChecksum(t *testing.T) {
+	const content = "content"
+
+	var (
+		crc32Field     = strings.ToLower(api.AmzChecksumCRC32)
+		sha256Field    = strings.ToLower(api.AmzChecksumSHA256)
+		algorithmField = strings.ToLower(api.AmzChecksumAlgorithm)
+		crc32Value     = checksumOf(api.AmzChecksumCRC32, []byte(content))
+		sha256Value    = checksumOf(api.AmzChecksumSHA256, []byte(content))
+		allHeaders     = append(slices.Clone(api.ChecksumObjectHeaders), api.AmzChecksumType)
+	)
+
+	hc := prepareHandlerContext(t)
+	bktName := "bucket-post-checksum"
+	bktInfo := createTestBucket(hc, bktName)
+
+	post := func(objName string, form map[string][]string, encrypted bool) *httptest.ResponseRecorder {
+		form["key"] = []string{objName}
+		form["file"] = []string{content}
+		if encrypted {
+			form[strings.ToLower(api.AmzServerSideEncryptionCustomerAlgorithm)] = []string{layer.AESEncryptionAlgorithm}
+			form[strings.ToLower(api.AmzServerSideEncryptionCustomerKey)] = []string{aes256Key}
+			form[strings.ToLower(api.AmzServerSideEncryptionCustomerKeyMD5)] = []string{aes256KeyMD5}
+		}
+
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, defaultURL, nil)
+		if encrypted {
+			r.TLS = &tls.ConnectionState{}
+		}
+		r.MultipartForm = &multipart.Form{Value: form}
+		reqInfo := api.NewReqInfo(w, r, api.ObjectRequest{Bucket: bktName, Object: objName})
+
+		hc.Handler().PostObject(w, r.WithContext(api.SetReqInfo(hc.Context(), reqInfo)))
+		return w
+	}
+
+	read := func(t *testing.T, objName string, encrypted bool) []http.Header {
+		var res []http.Header
+		for _, handle := range []func(http.ResponseWriter, *http.Request){hc.Handler().HeadObjectHandler, hc.Handler().GetObjectHandler} {
+			w, r := prepareTestRequest(hc, bktName, objName, nil)
+			r.Header.Set(api.AmzChecksumMode, "ENABLED")
+			if encrypted {
+				setEncryptHeaders(r)
+			}
+			handle(w, r)
+			assertStatus(t, w, http.StatusOK)
+			res = append(res, w.Header())
+		}
+		return res
+	}
+
+	requireNotStored := func(t *testing.T, objName string) {
+		_, err := hc.Layer().GetObjectInfo(hc.Context(), &layer.HeadObjectParams{BktInfo: bktInfo, Object: objName})
+		require.ErrorIs(t, err, s3errors.GetAPIError(s3errors.ErrNoSuchKey))
+	}
+
+	t.Run("stored and returned", func(t *testing.T) {
+		w := post("valid", map[string][]string{
+			algorithmField: {"CRC32"},
+			crc32Field:     {crc32Value},
+			sha256Field:    {sha256Value},
+		}, false)
+		assertStatus(t, w, http.StatusNoContent)
+
+		for _, h := range append(read(t, "valid", false), w.Header()) {
+			require.Equal(t, crc32Value, h.Get(api.AmzChecksumCRC32))
+			require.Equal(t, sha256Value, h.Get(api.AmzChecksumSHA256))
+			require.Equal(t, "FULL_OBJECT", h.Get(api.AmzChecksumType))
+			require.Empty(t, h.Get(api.AmzChecksumCRC32C))
+			require.Empty(t, h.Get(api.MetadataPrefix+api.AmzChecksumCRC32))
+		}
+
+		require.Equal(t, &Checksum{
+			ChecksumCRC32:  crc32Value,
+			ChecksumSHA256: sha256Value,
+			ChecksumType:   "FULL_OBJECT",
+		}, getObjectAttributes(hc, bktName, "valid", checksum).Checksum)
+	})
+
+	t.Run("mismatch", func(t *testing.T) {
+		w := post("mismatch", map[string][]string{
+			crc32Field: {checksumOf(api.AmzChecksumCRC32, []byte("other"))},
+		}, false)
+		assertS3Error(t, w, s3errors.GetAPIError(s3errors.ErrBadDigest))
+		requireNotStored(t, "mismatch")
+	})
+
+	for _, tc := range []struct {
+		name string
+		form map[string][]string
+	}{
+		{name: "algorithm without checksum", form: map[string][]string{algorithmField: {"SHA256"}}},
+		{name: "algorithm of another checksum", form: map[string][]string{algorithmField: {"SHA256"}, crc32Field: {crc32Value}}},
+		{name: "unknown algorithm", form: map[string][]string{algorithmField: {"MD5"}}},
+		{name: "malformed checksum", form: map[string][]string{crc32Field: {sha256Value}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objName := strings.ReplaceAll(tc.name, " ", "-")
+			assertS3Error(t, post(objName, tc.form, false), s3errors.GetAPIError(s3errors.ErrInvalidRequest))
+			requireNotStored(t, objName)
+		})
+	}
+
+	t.Run("SSE-C", func(t *testing.T) {
+		w := post("ssec", map[string][]string{crc32Field: {crc32Value}}, true)
+		assertStatus(t, w, http.StatusNoContent)
+
+		for _, h := range append(read(t, "ssec", true), w.Header()) {
+			for _, name := range allHeaders {
+				require.Empty(t, h.Get(name), name)
+			}
+		}
+	})
+
+	t.Run("SSE-C mismatch", func(t *testing.T) {
+		w := post("ssec-mismatch", map[string][]string{
+			crc32Field: {checksumOf(api.AmzChecksumCRC32, []byte("other"))},
+		}, true)
+		assertS3Error(t, w, s3errors.GetAPIError(s3errors.ErrBadDigest))
+		requireNotStored(t, "ssec-mismatch")
+	})
 }
 
 func TestTransformToS3ErrorRevisionMismatch(t *testing.T) {

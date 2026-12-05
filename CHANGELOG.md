@@ -9,6 +9,7 @@ This document outlines major changes between releases.
 - SSE-C support in `PostObject` (#1433)
 - `x-amz-checksum-*` of `PutObject`, sent as headers or in a trailer, stored and returned by `PutObject`, `GetObject`, `HeadObject` and `GetObjectAttributes` (#1434)
 - `x-amz-checksum-*` returned by `UploadPart` (#1434)
+- `x-amz-checksum-*` form fields of `PostObject` verified, stored and returned like `PutObject` ones (#1434)
 
 ### Changed
 - Presigned URLs dated up to 15 minutes ahead of the gateway clock are accepted (#1409)

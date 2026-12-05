@@ -51,6 +51,7 @@ const (
 	AmzObjectAttributes          = "X-Amz-Object-Attributes"
 	AmzMaxParts                  = "X-Amz-Max-Parts"
 	AmzPartNumberMarker          = "X-Amz-Part-Number-Marker"
+	AmzChecksumAlgorithm         = "X-Amz-Checksum-Algorithm"
 	AmzChecksumMode              = "X-Amz-Checksum-Mode"
 	AmzChecksumType              = "X-Amz-Checksum-Type"
 	AmzChecksumCRC32             = "X-Amz-Checksum-Crc32"
