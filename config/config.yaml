@@ -100,7 +100,9 @@ cache:
   system:
     lifetime: 2m
     size: 1000
-  # Cache which stores access box with tokens by its address
+  # Cache of decoded access boxes. Contract-backed entries are never retained
+  # past their expiry. A cached entry can keep a revoked or removed contract
+  # access box usable until it expires.
   accessbox:
     lifetime: 5m
     size: 10
@@ -143,8 +145,9 @@ neofs:
   # An experimental bucket metadata policy setting with "strict", "optimistic" and unset values.
   metadata_policy: ""
 
-# List of allowed AccessKeyID prefixes
-# If the parameter is omitted, S3 GW will accept all AccessKeyIDs
+# List of allowed legacy AccessKeyID prefixes. Contract-based Base58 IDs
+# intentionally bypass this filter; it is not an issuer or owner allowlist.
+# If omitted, S3 GW accepts all legacy AccessKeyIDs.
 allowed_access_key_id_prefixes:
   - Ck9BHsgKcnwfCTUSFm6pxhoNS4cBqgN2NQ8zVgPjqZDX
   - 3stjWenX15YwYzczMr88gy3CQr4NYFBQ8P7keGzH5QFn
