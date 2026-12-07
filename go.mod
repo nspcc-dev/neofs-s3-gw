@@ -3,20 +3,20 @@ module github.com/nspcc-dev/neofs-s3-gw
 go 1.26.0
 
 require (
-	github.com/aws/aws-sdk-go-v2 v1.48.0
-	github.com/aws/aws-sdk-go-v2/credentials v1.21.1
+	github.com/aws/aws-sdk-go-v2 v1.49.0
+	github.com/aws/aws-sdk-go-v2/credentials v1.21.7
 	github.com/bluele/gcache v0.0.2
 	github.com/cenkalti/backoff/v5 v5.0.3
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/mux v1.8.1
 	github.com/klauspost/reedsolomon v1.14.2
-	github.com/labstack/echo/v4 v4.16.5
+	github.com/labstack/echo/v4 v4.16.6
 	github.com/minio/crc64nvme v1.1.1
 	github.com/minio/sio v0.5.1
 	github.com/nats-io/nats.go v1.56.0
-	github.com/nspcc-dev/neo-go v0.123.0
-	github.com/nspcc-dev/neofs-contract v0.28.0
-	github.com/nspcc-dev/neofs-sdk-go v1.0.0-rc.24
+	github.com/nspcc-dev/neo-go v0.124.0
+	github.com/nspcc-dev/neofs-contract v0.29.0
+	github.com/nspcc-dev/neofs-sdk-go v1.0.0-rc.25.0.20261204074533-679f5e5055d3
 	github.com/prometheus/client_golang v1.25.0
 	github.com/spf13/pflag v1.1.0
 	github.com/spf13/viper v1.21.0
@@ -31,7 +31,7 @@ require (
 
 require (
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
-	github.com/aws/smithy-go v1.28.9 // indirect
+	github.com/aws/smithy-go v1.28.11 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cpuguy83/go-md2man/v2 v2.0.7 // indirect

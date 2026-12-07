@@ -403,10 +403,12 @@ type NeoFS interface {
 	SearchObjectsV2WithCursor(ctx context.Context, cid cid.ID, filters object.SearchFilters, attributes []string, cursor string, opts client.SearchObjectsOptions) ([]client.SearchResultItem, string, error)
 
 	// SetContainerAttribute sets corresponding container attribute. It requires session token with VerbContainerSetAttribute verb.
-	SetContainerAttribute(ctx context.Context, cid cid.ID, attributeName, attributeValue string, sessionTokenV2 *session.Token) error
+	// The container must be at cnrRevision, otherwise apistatus.ErrContainerRevisionMismatch is returned.
+	SetContainerAttribute(ctx context.Context, cid cid.ID, attributeName, attributeValue string, sessionTokenV2 *session.Token, cnrRevision uint64) error
 
 	// RemoveContainerAttribute removes corresponding container attribute. It requires session token with VerbContainerRemoveAttribute verb.
-	RemoveContainerAttribute(ctx context.Context, cid cid.ID, attributeName string, sessionTokenV2 *session.Token) error
+	// The container must be at cnrRevision, otherwise apistatus.ErrContainerRevisionMismatch is returned.
+	RemoveContainerAttribute(ctx context.Context, cid cid.ID, attributeName string, sessionTokenV2 *session.Token, cnrRevision uint64) error
 }
 
 // WritePayload writes bts to each available hash.

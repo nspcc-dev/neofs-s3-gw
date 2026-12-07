@@ -394,7 +394,7 @@ func (n *layer) DeleteBucketTagging(ctx context.Context, bktInfo *data.BucketInf
 		sessionTokenV2 = boxData.Gate.SessionTokenV2
 	}
 
-	if err = n.neoFS.RemoveContainerAttribute(ctx, bktInfo.CID, attributeTags, sessionTokenV2); err != nil {
+	if err = n.neoFS.RemoveContainerAttribute(ctx, bktInfo.CID, attributeTags, sessionTokenV2, bktInfo.Revision); err != nil {
 		n.cache.DeleteBucket(bktInfo.Name, bktInfo.Namespace)
 		return fmt.Errorf("couldn't remove bucket tags: %w", err)
 	}

@@ -57,11 +57,17 @@ This document outlines major changes between releases.
 - github.com/aws/aws-sdk-go-v2/credentials v1.20.2 => v1.21.1 (#1416)
 - github.com/nats-io/nats.go v1.49.0 => v1.56.0 (#1416)
 - google.golang.org/grpc v1.83.2 => v1.85.0 (#1416)
-- github.com/labstack/echo/v4 v4.16.1 => v4.16.5 (#1416)
+- github.com/labstack/echo/v4 v4.16.1 => v4.16.6 (#1416, #1439)
+- github.com/nspcc-dev/neofs-sdk-go v1.0.0-rc.24 => v1.0.0-rc.25.0.20261204074533-679f5e5055d3 (#1439)
+- github.com/nspcc-dev/neo-go v0.123.0 => v0.124.0 (#1439)
+- github.com/nspcc-dev/neofs-contract v0.28.0 => v0.29.0 (#1439)
+- github.com/aws/aws-sdk-go-v2 v1.48.0 => v1.49.0 (#1439)
+- github.com/aws/aws-sdk-go-v2/credentials v1.21.1 => v1.21.7 (#1439)
 
 ### Removed
 
 ### Upgrading from 0.48.1
+This gateway requires NeoFS node 0.59.0.
 
 ## [0.48.1] - 2026-11-02
 

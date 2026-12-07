@@ -69,8 +69,6 @@ const (
 	containerMetaDataPolicyAttribute  = "__NEOFS__METAINFO_CONSISTENCY"
 	ContainerMetaDataPolicyStrict     = "strict"
 	ContainerMetaDataPolicyOptimistic = "optimistic"
-
-	attributesValidUntilDuration = 10 * time.Second
 )
 
 // NewNeoFS creates new NeoFS using provided pool.Pool.
@@ -758,27 +756,13 @@ func (x *NeoFS) SearchObjectsV2WithCursor(ctx context.Context, cid cid.ID, filte
 }
 
 // SetContainerAttribute sets container attribute via NeoFS api.
-func (x *NeoFS) SetContainerAttribute(ctx context.Context, cid cid.ID, attributeName, attributeValue string, sessionTokenV2 *session.Token) error {
-	var (
-		prm = client.SetContainerAttributeParameters{
-			ID:         cid,
-			Attribute:  attributeName,
-			Value:      attributeValue,
-			ValidUntil: time.Now().Add(attributesValidUntilDuration),
-		}
-		o client.SetContainerAttributeOptions
-	)
-
+func (x *NeoFS) SetContainerAttribute(ctx context.Context, cid cid.ID, attributeName, attributeValue string, sessionTokenV2 *session.Token, cnrRevision uint64) error {
+	var o client.AddContainerAttributeOptions
 	if sessionTokenV2 != nil {
-		o.AttachSessionToken(*sessionTokenV2)
+		o.WithinSessionV2(*sessionTokenV2)
 	}
 
-	sig, err := client.SignSetContainerAttributeParameters(x.signer(ctx), prm)
-	if err != nil {
-		return fmt.Errorf("sign set container attribute: %w", err)
-	}
-
-	if err = x.pool.Load().SetContainerAttribute(ctx, prm, sig, o); err != nil {
+	if err := x.pool.Load().AddContainerAttribute(ctx, x.signer(ctx), cid, attributeName, attributeValue, cnrRevision, &o); err != nil {
 		return fmt.Errorf("set container attribute: %w", err)
 	}
 
@@ -786,27 +770,14 @@ func (x *NeoFS) SetContainerAttribute(ctx context.Context, cid cid.ID, attribute
 }
 
 // RemoveContainerAttribute removes container attribute via NeoFS api.
-func (x *NeoFS) RemoveContainerAttribute(ctx context.Context, cid cid.ID, attributeName string, sessionTokenV2 *session.Token) error {
-	var (
-		prm = client.RemoveContainerAttributeParameters{
-			ID:         cid,
-			Attribute:  attributeName,
-			ValidUntil: time.Now().Add(attributesValidUntilDuration),
-		}
-		o client.RemoveContainerAttributeOptions
-	)
-
+func (x *NeoFS) RemoveContainerAttribute(ctx context.Context, cid cid.ID, attributeName string, sessionTokenV2 *session.Token, cnrRevision uint64) error {
+	var o client.DeleteContainerAttributeOptions
 	if sessionTokenV2 != nil {
-		o.AttachSessionToken(*sessionTokenV2)
+		o.WithinSessionV2(*sessionTokenV2)
 	}
 
-	sig, err := client.SignRemoveContainerAttributeParameters(x.signer(ctx), prm)
-	if err != nil {
-		return fmt.Errorf("sign remove container attribute: %w", err)
-	}
-
-	if err = x.pool.Load().RemoveContainerAttribute(ctx, prm, sig, o); err != nil {
-		return fmt.Errorf("set remove attribute: %w", err)
+	if err := x.pool.Load().DeleteContainerAttribute(ctx, x.signer(ctx), cid, attributeName, cnrRevision, &o); err != nil {
+		return fmt.Errorf("remove container attribute: %w", err)
 	}
 
 	return nil
