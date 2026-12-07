@@ -361,13 +361,13 @@ func (a *Agent) issueContractSecret(ctx context.Context, w io.Writer, options *I
 		return fmt.Errorf("prepare contract access box entries: %w", err)
 	}
 
-	contract, runner, waiter, contractHash, closeContract, err := openAccessBoxContract(ctx, a.log, options.RPCHTTPEndpoints, options.NeoFSKey)
+	runner, waiter, contractHash, closeContract, err := openAccessBoxContract(ctx, a.log, options.RPCHTTPEndpoints, options.NeoFSKey)
 	if err != nil {
 		return fmt.Errorf("open access box contract: %w", err)
 	}
 	defer closeContract()
 
-	id, err := putContractAccessBox(ctx, contract, runner, waiter, contractHash, options.NeoFSKey.PublicKey().GetScriptHash(), lifetime.ExpireAt.UnixMilli(), entries)
+	id, err := putContractAccessBox(ctx, runner, waiter, contractHash, options.NeoFSKey.PublicKey().GetScriptHash(), lifetime.ExpireAt.UnixMilli(), entries)
 	if err != nil {
 		if len(id) != 0 {
 			accessKeyID, encodeErr := accessbox.EncodeContractAccessKeyID(id)

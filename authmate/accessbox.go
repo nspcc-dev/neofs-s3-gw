@@ -11,12 +11,15 @@ import (
 	"github.com/nspcc-dev/neo-go/pkg/core/state"
 	"github.com/nspcc-dev/neo-go/pkg/core/transaction"
 	"github.com/nspcc-dev/neo-go/pkg/crypto/keys"
+	"github.com/nspcc-dev/neo-go/pkg/io"
 	"github.com/nspcc-dev/neo-go/pkg/neorpc"
 	"github.com/nspcc-dev/neo-go/pkg/rpcclient"
 	"github.com/nspcc-dev/neo-go/pkg/rpcclient/actor"
 	"github.com/nspcc-dev/neo-go/pkg/rpcclient/invoker"
-	"github.com/nspcc-dev/neo-go/pkg/smartcontract"
+	"github.com/nspcc-dev/neo-go/pkg/smartcontract/callflag"
 	"github.com/nspcc-dev/neo-go/pkg/util"
+	"github.com/nspcc-dev/neo-go/pkg/vm/emit"
+	"github.com/nspcc-dev/neo-go/pkg/vm/opcode"
 	"github.com/nspcc-dev/neo-go/pkg/wallet"
 	rpcaccessbox "github.com/nspcc-dev/neofs-contract/rpc/accessbox"
 	rpcnns "github.com/nspcc-dev/neofs-contract/rpc/nns"
@@ -37,10 +40,6 @@ type (
 	contractAccessBoxEntry struct {
 		keys  [][]byte
 		value []byte
-	}
-
-	accessBoxContract interface {
-		Put(util.Uint160, string, *big.Int, [][]byte, []byte) (util.Uint256, uint32, error)
 	}
 
 	accessBoxRunner interface {
@@ -109,9 +108,9 @@ func buildContractEntries(namespace string, gatesData []*accessbox.GateData, pub
 	return entries, nil
 }
 
-func openAccessBoxContract(ctx context.Context, log *zap.Logger, endpoints []string, key *keys.PrivateKey) (accessBoxContract, accessBoxRunner, accessBoxWaiter, util.Uint160, func(), error) {
+func openAccessBoxContract(ctx context.Context, log *zap.Logger, endpoints []string, key *keys.PrivateKey) (accessBoxRunner, accessBoxWaiter, util.Uint160, func(), error) {
 	if key == nil {
-		return nil, nil, nil, util.Uint160{}, nil, errors.New("NeoFS key is required")
+		return nil, nil, util.Uint160{}, nil, errors.New("NeoFS key is required")
 	}
 	if log == nil {
 		log = zap.NewNop()
@@ -163,10 +162,10 @@ func openAccessBoxContract(ctx context.Context, log *zap.Logger, endpoints []str
 			continue
 		}
 
-		return rpcaccessbox.New(act, accessBoxHash), act, act, accessBoxHash, client.Close, nil
+		return act, act, accessBoxHash, client.Close, nil
 	}
 
-	return nil, nil, nil, util.Uint160{}, nil, accessBoxEndpointErrors(errs)
+	return nil, nil, util.Uint160{}, nil, accessBoxEndpointErrors(errs)
 }
 
 func accessBoxEndpointError(endpoint, stage string, err error) error {
@@ -201,12 +200,20 @@ func newAccessBoxSigner(key *keys.PrivateKey, accessBoxHash, balanceHash util.Ui
 	}
 }
 
-func putContractAccessBox(ctx context.Context, contract accessBoxContract, runner accessBoxRunner, waiter accessBoxWaiter, contractHash, owner util.Uint160, expiresAt int64, entries []contractAccessBoxEntry) ([]byte, error) {
+func putContractAccessBox(ctx context.Context, runner accessBoxRunner, waiter accessBoxWaiter, contractHash, owner util.Uint160, expiresAt int64, entries []contractAccessBoxEntry) ([]byte, error) {
 	if len(entries) == 0 {
 		return nil, errors.New("no contract access box entries")
 	}
+	if runner == nil {
+		return nil, errors.New("access box runner is required")
+	}
 
-	txHash, vub, err := contract.Put(owner, accessbox.S3ContractCategory, big.NewInt(expiresAt), entries[0].keys, entries[0].value)
+	initialScript, appendCalls, err := buildAccessBoxInitialScript(contractHash, owner, expiresAt, entries)
+	if err != nil {
+		return nil, fmt.Errorf("build initial access box transaction: %w", err)
+	}
+
+	txHash, vub, err := runner.SendRun(initialScript)
 	result, err := waitContractTx(ctx, waiter, "initial access box", txHash, vub, err)
 	if err != nil {
 		return nil, err
@@ -219,12 +226,9 @@ func putContractAccessBox(ctx context.Context, contract accessBoxContract, runne
 			formatTransactionHash(txHash), vub, err)
 	}
 
-	batches, err := buildAccessBoxAppendBatches(contractHash, id, entries[1:])
+	batches, err := buildAccessBoxAppendBatches(contractHash, id, appendCalls)
 	if err != nil {
 		return id, fmt.Errorf("build access box append transaction: %w", err)
-	}
-	if len(batches) != 0 && runner == nil {
-		return id, errors.New("access box runner is required for append entries")
 	}
 	for _, batch := range batches {
 		txHash, vub, err = runner.SendRun(batch.script)
@@ -262,50 +266,128 @@ func contractTxError(action string, txHash util.Uint256, vub uint32, err error) 
 		action, formatTransactionHash(txHash), vub, err)
 }
 
-func buildAccessBoxAppendBatches(contractHash util.Uint160, id []byte, entries []contractAccessBoxEntry) ([]contractAccessBoxAppendBatch, error) {
+// buildAccessBoxInitialScript places the initial Put and as many Append calls
+// as fit into one transaction. The ID returned by Put is kept in a local VM
+// slot and supplied to every appended call. Calls that do not fit are returned
+// for regular post-Put transactions.
+func buildAccessBoxInitialScript(contractHash, owner util.Uint160, expiresAt int64, entries []contractAccessBoxEntry) ([]byte, []contractAccessBoxAppend, error) {
+	calls := accessBoxAppendCalls(entries[1:], 2)
+	script, err := buildAccessBoxInitialScriptWithCalls(contractHash, owner, expiresAt, entries[0], nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(script) > transaction.MaxScriptLength {
+		return nil, nil, errors.New("initial access box entry does not fit into a transaction")
+	}
+
+	count := 0
+	for count < len(calls) {
+		candidate, err := buildAccessBoxInitialScriptWithCalls(contractHash, owner, expiresAt, entries[0], calls[:count+1])
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(candidate) > transaction.MaxScriptLength {
+			break
+		}
+		script = candidate
+		count++
+	}
+
+	return script, calls[count:], nil
+}
+
+func buildAccessBoxInitialScriptWithCalls(contractHash, owner util.Uint160, expiresAt int64, entry contractAccessBoxEntry, calls []contractAccessBoxAppend) ([]byte, error) {
+	w := io.NewBufBinWriter()
+	emit.InitSlot(w.BinWriter, 1, 0)
+	emit.AppCall(w.BinWriter, contractHash, "put", callflag.All,
+		owner, accessbox.S3ContractCategory, big.NewInt(expiresAt), accessBoxKeyArgs(entry.keys), entry.value)
+	emit.Opcodes(w.BinWriter, opcode.STLOC0)
+	for _, call := range calls {
+		emitAccessBoxAppend(w.BinWriter, contractHash, call)
+	}
+	emit.Opcodes(w.BinWriter, opcode.LDLOC0)
+	if w.Err != nil {
+		return nil, w.Err
+	}
+
+	return w.Bytes(), nil
+}
+
+func emitAccessBoxAppend(w *io.BinWriter, contractHash util.Uint160, call contractAccessBoxAppend) {
+	// System.Contract.Call expects its arguments as [id, key, value]. The
+	// returned ID lives in local slot 0, so push the other arguments first.
+	emit.Bytes(w, call.value)
+	emit.Bytes(w, call.keyID)
+	emit.Opcodes(w, opcode.LDLOC0)
+	emit.Int(w, 3)
+	emit.Opcodes(w, opcode.PACK)
+	emit.AppCallNoArgs(w, contractHash, "append", callflag.All)
+	emit.Opcodes(w, opcode.DROP)
+}
+
+func accessBoxKeyArgs(keys [][]byte) []any {
+	args := make([]any, len(keys))
+	for i := range keys {
+		args[i] = keys[i]
+	}
+	return args
+}
+
+func accessBoxAppendCalls(entries []contractAccessBoxEntry, firstGroup int) []contractAccessBoxAppend {
+	count := 0
+	for _, entry := range entries {
+		count += len(entry.keys)
+	}
+	result := make([]contractAccessBoxAppend, 0, count)
+	for i, entry := range entries {
+		for j, key := range entry.keys {
+			result = append(result, contractAccessBoxAppend{
+				group: firstGroup + i,
+				key:   j + 1,
+				keyID: key,
+				value: entry.value,
+			})
+		}
+	}
+	return result
+}
+
+func buildAccessBoxAppendBatches(contractHash util.Uint160, id []byte, pending []contractAccessBoxAppend) ([]contractAccessBoxAppendBatch, error) {
 	var (
 		batches []contractAccessBoxAppendBatch
 		calls   []contractAccessBoxAppend
 	)
 
-	for i, entry := range entries {
-		for j, key := range entry.keys {
-			call := contractAccessBoxAppend{
-				group: i + 2,
-				key:   j + 1,
-				keyID: key,
-				value: entry.value,
-			}
-			candidate := append(calls, call)
-			script, err := buildAccessBoxAppendScript(contractHash, id, candidate)
-			if err != nil {
-				return nil, err
-			}
-			if len(script) <= transaction.MaxScriptLength {
-				calls = candidate
-				continue
-			}
-			if len(calls) == 0 {
-				return nil, fmt.Errorf("gateway session token group #%d, key #%d does not fit into a transaction", call.group, call.key)
-			}
+	for _, call := range pending {
+		candidate := append(calls, call)
+		script, err := buildAccessBoxAppendScript(contractHash, id, candidate)
+		if err != nil {
+			return nil, err
+		}
+		if len(script) <= transaction.MaxScriptLength {
+			calls = candidate
+			continue
+		}
+		if len(calls) == 0 {
+			return nil, fmt.Errorf("gateway session token group #%d, key #%d does not fit into a transaction", call.group, call.key)
+		}
 
-			script, err = buildAccessBoxAppendScript(contractHash, id, calls)
-			if err != nil {
-				return nil, err
-			}
-			batches = append(batches, contractAccessBoxAppendBatch{
-				script: script,
-				first:  calls[0],
-				last:   calls[len(calls)-1],
-			})
-			calls = []contractAccessBoxAppend{call}
-			script, err = buildAccessBoxAppendScript(contractHash, id, calls)
-			if err != nil {
-				return nil, err
-			}
-			if len(script) > transaction.MaxScriptLength {
-				return nil, fmt.Errorf("gateway session token group #%d, key #%d does not fit into a transaction", call.group, call.key)
-			}
+		script, err = buildAccessBoxAppendScript(contractHash, id, calls)
+		if err != nil {
+			return nil, err
+		}
+		batches = append(batches, contractAccessBoxAppendBatch{
+			script: script,
+			first:  calls[0],
+			last:   calls[len(calls)-1],
+		})
+		calls = []contractAccessBoxAppend{call}
+		script, err = buildAccessBoxAppendScript(contractHash, id, calls)
+		if err != nil {
+			return nil, err
+		}
+		if len(script) > transaction.MaxScriptLength {
+			return nil, fmt.Errorf("gateway session token group #%d, key #%d does not fit into a transaction", call.group, call.key)
 		}
 	}
 
@@ -325,11 +407,16 @@ func buildAccessBoxAppendBatches(contractHash util.Uint160, id []byte, entries [
 }
 
 func buildAccessBoxAppendScript(contractHash util.Uint160, id []byte, calls []contractAccessBoxAppend) ([]byte, error) {
-	b := smartcontract.NewBuilder()
+	w := io.NewBufBinWriter()
 	for _, call := range calls {
-		b.InvokeMethod(contractHash, "append", id, call.keyID, call.value)
+		emit.AppCall(w.BinWriter, contractHash, "append", callflag.All, id, call.keyID, call.value)
+		emit.Opcodes(w.BinWriter, opcode.DROP)
 	}
-	return b.Script()
+	if w.Err != nil {
+		return nil, w.Err
+	}
+
+	return w.Bytes(), nil
 }
 
 func (b contractAccessBoxAppendBatch) String() string {

@@ -8,11 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nspcc-dev/neo-go/pkg/core/interop/interopnames"
 	"github.com/nspcc-dev/neo-go/pkg/core/state"
 	"github.com/nspcc-dev/neo-go/pkg/core/transaction"
 	"github.com/nspcc-dev/neo-go/pkg/crypto/keys"
 	"github.com/nspcc-dev/neo-go/pkg/neorpc"
+	"github.com/nspcc-dev/neo-go/pkg/smartcontract/callflag"
 	"github.com/nspcc-dev/neo-go/pkg/util"
+	"github.com/nspcc-dev/neo-go/pkg/vm"
 	"github.com/nspcc-dev/neo-go/pkg/vm/stackitem"
 	"github.com/nspcc-dev/neofs-s3-gw/creds/accessbox"
 	"github.com/nspcc-dev/neofs-sdk-go/session/v2"
@@ -168,6 +171,87 @@ func TestAccessBoxEndpointErrors(t *testing.T) {
 
 	require.EqualError(t, accessBoxEndpointErrors(nil), "RPC endpoints are required")
 }
+func TestBuildAccessBoxInitialScript(t *testing.T) {
+	contractHash := util.Uint160{1}
+	owner := util.Uint160{2}
+	id := bytes.Repeat([]byte{3}, accessbox.ContractAccessBoxIDSize)
+	entries := []contractAccessBoxEntry{
+		{keys: [][]byte{{1}, {2}}, value: []byte("first")},
+		{keys: [][]byte{{3}, {4}}, value: []byte("second")},
+	}
+
+	t.Run("uses put result for append calls", func(t *testing.T) {
+		script, remaining, err := buildAccessBoxInitialScript(contractHash, owner, 42, entries)
+		require.NoError(t, err)
+		require.Empty(t, remaining)
+		require.LessOrEqual(t, len(script), transaction.MaxScriptLength)
+
+		machine := vm.New()
+		machine.Load(script)
+		var calls int
+		machine.SyscallHandler = func(machine *vm.VM, syscall uint32) error {
+			if syscall != interopnames.ToID([]byte(interopnames.SystemContractCall)) {
+				return errors.New("unexpected syscall")
+			}
+			require.Equal(t, contractHash.BytesBE(), machine.Estack().Pop().Bytes())
+			method := machine.Estack().Pop().String()
+			require.Equal(t, big.NewInt(int64(callflag.All)), machine.Estack().Pop().BigInt())
+			args := machine.Estack().Pop().Array()
+
+			switch calls {
+			case 0:
+				require.Equal(t, "put", method)
+				require.Len(t, args, 5)
+				require.Equal(t, owner.BytesBE(), itemBytes(t, args[0]))
+				require.Equal(t, accessbox.S3ContractCategory, string(itemBytes(t, args[1])))
+				require.Equal(t, big.NewInt(42), itemInteger(t, args[2]))
+				keys := args[3].Value().([]stackitem.Item)
+				require.Len(t, keys, 2)
+				require.Equal(t, []byte{1}, itemBytes(t, keys[0]))
+				require.Equal(t, []byte{2}, itemBytes(t, keys[1]))
+				require.Equal(t, entries[0].value, itemBytes(t, args[4]))
+				machine.Estack().PushVal(id)
+			case 1, 2:
+				require.Equal(t, "append", method)
+				require.Len(t, args, 3)
+				require.Equal(t, id, itemBytes(t, args[0]))
+				require.Equal(t, entries[1].keys[calls-1], itemBytes(t, args[1]))
+				require.Equal(t, entries[1].value, itemBytes(t, args[2]))
+				machine.Estack().PushItem(stackitem.Null{})
+			default:
+				return errors.New("unexpected contract call")
+			}
+			calls++
+			return nil
+		}
+
+		require.NoError(t, machine.Run())
+		require.Equal(t, 3, calls)
+		require.Equal(t, id, machine.PopResult())
+		require.Zero(t, machine.Estack().Len())
+	})
+
+	t.Run("leaves calls that do not fit", func(t *testing.T) {
+		largeEntries := []contractAccessBoxEntry{
+			{keys: [][]byte{{1}}, value: bytes.Repeat([]byte{1}, maxContractAccessBoxEntrySize)},
+			{keys: [][]byte{{2}}, value: bytes.Repeat([]byte{2}, maxContractAccessBoxEntrySize)},
+		}
+		script, remaining, err := buildAccessBoxInitialScript(contractHash, owner, 42, largeEntries)
+		require.NoError(t, err)
+		require.LessOrEqual(t, len(script), transaction.MaxScriptLength)
+		require.Len(t, remaining, 1)
+		require.Equal(t, []byte{2}, remaining[0].keyID)
+	})
+
+	t.Run("rejects an initial entry that does not fit", func(t *testing.T) {
+		_, _, err := buildAccessBoxInitialScript(contractHash, owner, 42, []contractAccessBoxEntry{{
+			keys:  [][]byte{{1}},
+			value: bytes.Repeat([]byte{1}, transaction.MaxScriptLength),
+		}})
+		require.ErrorContains(t, err, "initial access box entry does not fit")
+	})
+}
+
 func TestPutContractAccessBox(t *testing.T) {
 	contractHash := util.Uint160{1}
 	id := bytes.Repeat([]byte{2}, accessbox.ContractAccessBoxIDSize)
@@ -175,84 +259,118 @@ func TestPutContractAccessBox(t *testing.T) {
 		{keys: [][]byte{{1}}, value: []byte("first")},
 		{keys: [][]byte{{2}, {3}}, value: []byte("second")},
 	}
-	contract := &fakeAccessBoxContract{}
+	runner := &fakeAccessBoxRunner{}
+	waiter := &fakeAccessBoxWaiter{results: []*state.AppExecResult{accessBoxEventResult(accessBoxCreatedEvent(contractHash, id))}}
+
+	got, err := putContractAccessBox(context.Background(), runner, waiter, contractHash, util.Uint160{4}, 42, entries)
+	require.NoError(t, err)
+	require.Equal(t, id, got)
+	require.Len(t, runner.scripts, 1)
+	require.NotEmpty(t, runner.scripts[0])
+	require.Len(t, waiter.calls, 1)
+	for _, call := range waiter.calls {
+		require.NoError(t, call.err)
+	}
+}
+
+func TestPutContractAccessBoxSendsRemainingEntries(t *testing.T) {
+	contractHash := util.Uint160{1}
+	id := bytes.Repeat([]byte{2}, accessbox.ContractAccessBoxIDSize)
+	entries := []contractAccessBoxEntry{
+		{keys: [][]byte{{1}}, value: bytes.Repeat([]byte{1}, maxContractAccessBoxEntrySize)},
+		{keys: [][]byte{{2}}, value: bytes.Repeat([]byte{2}, maxContractAccessBoxEntrySize)},
+	}
 	runner := &fakeAccessBoxRunner{}
 	waiter := &fakeAccessBoxWaiter{results: []*state.AppExecResult{
 		accessBoxEventResult(accessBoxCreatedEvent(contractHash, id)),
 		{},
 	}}
 
-	got, err := putContractAccessBox(context.Background(), contract, runner, waiter, contractHash, util.Uint160{4}, 42, entries)
+	got, err := putContractAccessBox(context.Background(), runner, waiter, contractHash, util.Uint160{4}, 42, entries)
 	require.NoError(t, err)
 	require.Equal(t, id, got)
-	require.Equal(t, accessbox.S3ContractCategory, contract.category)
-	require.Equal(t, entries[0].keys, contract.putKeys)
-	require.Equal(t, entries[0].value, contract.putValue)
-	require.Len(t, runner.scripts, 1)
-	require.NotEmpty(t, runner.scripts[0])
+	require.Len(t, runner.scripts, 2)
 	require.Len(t, waiter.calls, 2)
-	for _, call := range waiter.calls {
-		require.NoError(t, call.err)
+
+	// The first script contains Put only because the second entry would exceed
+	// the transaction script limit. The remaining Append is still encoded with
+	// the generated ID returned by that Put.
+	machine := vm.New()
+	machine.Load(runner.scripts[1])
+	machine.SyscallHandler = func(machine *vm.VM, syscall uint32) error {
+		if syscall != interopnames.ToID([]byte(interopnames.SystemContractCall)) {
+			return errors.New("unexpected syscall")
+		}
+		require.Equal(t, contractHash.BytesBE(), machine.Estack().Pop().Bytes())
+		require.Equal(t, "append", machine.Estack().Pop().String())
+		require.Equal(t, big.NewInt(int64(callflag.All)), machine.Estack().Pop().BigInt())
+		args := machine.Estack().Pop().Array()
+		require.Len(t, args, 3)
+		require.Equal(t, id, itemBytes(t, args[0]))
+		require.Equal(t, entries[1].keys[0], itemBytes(t, args[1]))
+		require.Equal(t, entries[1].value, itemBytes(t, args[2]))
+		machine.Estack().PushItem(stackitem.Null{})
+		return nil
 	}
+	require.NoError(t, machine.Run())
+	require.Equal(t, 0, machine.Estack().Len())
 }
 
 func TestPutContractAccessBoxWaitFailure(t *testing.T) {
 	contractHash := util.Uint160{1}
 	id := bytes.Repeat([]byte{2}, accessbox.ContractAccessBoxIDSize)
 	entries := []contractAccessBoxEntry{
-		{keys: [][]byte{{1}}, value: []byte("first")},
-		{keys: [][]byte{{2}}, value: []byte("second")},
+		{keys: [][]byte{{1}}, value: bytes.Repeat([]byte{1}, maxContractAccessBoxEntrySize)},
+		{keys: [][]byte{{2}}, value: bytes.Repeat([]byte{2}, maxContractAccessBoxEntrySize)},
 	}
 
 	t.Run("initial transaction", func(t *testing.T) {
-		contract := &fakeAccessBoxContract{putHash: util.Uint256{1}, putVUB: 42}
+		runner := &fakeAccessBoxRunner{hashes: []util.Uint256{{1}}, vubs: []uint32{42}}
 		waiter := &fakeAccessBoxWaiter{errs: []error{errors.New("timeout")}}
 
-		got, err := putContractAccessBox(context.Background(), contract, nil, waiter, contractHash, util.Uint160{}, 1, entries)
+		got, err := putContractAccessBox(context.Background(), runner, waiter, contractHash, util.Uint160{}, 1, entries)
 		require.Nil(t, got)
 		require.ErrorContains(t, err, "0x")
 		require.ErrorContains(t, err, "may have been accepted")
 	})
 
 	t.Run("initial transaction submission", func(t *testing.T) {
-		contract := &fakeAccessBoxContract{
-			putHash: util.Uint256{1},
-			putVUB:  42,
-			putErr:  errors.New("rpc unavailable"),
+		runner := &fakeAccessBoxRunner{
+			hashes: []util.Uint256{{1}},
+			vubs:   []uint32{42},
+			err:    errors.New("rpc unavailable"),
 		}
 
-		got, err := putContractAccessBox(context.Background(), contract, nil, nil, contractHash, util.Uint160{}, 1, entries)
+		got, err := putContractAccessBox(context.Background(), runner, nil, contractHash, util.Uint160{}, 1, entries)
 		require.Nil(t, got)
 		require.ErrorContains(t, err, "0x")
 		require.ErrorContains(t, err, "may have been accepted")
 	})
 
 	t.Run("append transaction", func(t *testing.T) {
-		contract := &fakeAccessBoxContract{}
-		runner := &fakeAccessBoxRunner{hashes: []util.Uint256{{2}}, vubs: []uint32{43}}
+		runner := &fakeAccessBoxRunner{hashes: []util.Uint256{{1}, {2}}, vubs: []uint32{42, 43}}
 		waiter := &fakeAccessBoxWaiter{
 			results: []*state.AppExecResult{accessBoxEventResult(accessBoxCreatedEvent(contractHash, id))},
 			errs:    []error{nil, errors.New("timeout")},
 		}
 
-		got, err := putContractAccessBox(context.Background(), contract, runner, waiter, contractHash, util.Uint160{}, 1, entries)
+		got, err := putContractAccessBox(context.Background(), runner, waiter, contractHash, util.Uint160{}, 1, entries)
 		require.Equal(t, id, got)
 		require.ErrorContains(t, err, "may have been accepted")
 		require.ErrorContains(t, err, "0x")
 	})
 
 	t.Run("append transaction submission", func(t *testing.T) {
-		contract := &fakeAccessBoxContract{}
 		runner := &fakeAccessBoxRunner{
-			hashes: []util.Uint256{{2}},
-			vubs:   []uint32{43},
-			err:    errors.New("rpc unavailable"),
+			hashes: []util.Uint256{{1}, {2}},
+			vubs:   []uint32{42, 43},
+			errs:   []error{nil, errors.New("rpc unavailable")},
 		}
 		waiter := &fakeAccessBoxWaiter{
 			results: []*state.AppExecResult{accessBoxEventResult(accessBoxCreatedEvent(contractHash, id))},
 		}
 
-		got, err := putContractAccessBox(context.Background(), contract, runner, waiter, contractHash, util.Uint160{}, 1, entries)
+		got, err := putContractAccessBox(context.Background(), runner, waiter, contractHash, util.Uint160{}, 1, entries)
 		require.Equal(t, id, got)
 		require.ErrorContains(t, err, "0x")
 		require.ErrorContains(t, err, "may have been accepted")
@@ -263,17 +381,12 @@ func TestPutContractAccessBoxWaitsForAlreadyAcceptedTransactions(t *testing.T) {
 	contractHash := util.Uint160{1}
 	id := bytes.Repeat([]byte{2}, accessbox.ContractAccessBoxIDSize)
 	entries := []contractAccessBoxEntry{
-		{keys: [][]byte{{1}}, value: []byte("first")},
-		{keys: [][]byte{{2}}, value: []byte("second")},
-	}
-	contract := &fakeAccessBoxContract{
-		putHash: util.Uint256{1},
-		putVUB:  42,
-		putErr:  neorpc.ErrAlreadyExists,
+		{keys: [][]byte{{1}}, value: bytes.Repeat([]byte{1}, maxContractAccessBoxEntrySize)},
+		{keys: [][]byte{{2}}, value: bytes.Repeat([]byte{2}, maxContractAccessBoxEntrySize)},
 	}
 	runner := &fakeAccessBoxRunner{
-		hashes: []util.Uint256{{2}},
-		vubs:   []uint32{43},
+		hashes: []util.Uint256{{1}, {2}},
+		vubs:   []uint32{42, 43},
 		err:    neorpc.ErrAlreadyExists,
 	}
 	waiter := &fakeAccessBoxWaiter{results: []*state.AppExecResult{
@@ -281,7 +394,7 @@ func TestPutContractAccessBoxWaitsForAlreadyAcceptedTransactions(t *testing.T) {
 		{},
 	}}
 
-	got, err := putContractAccessBox(context.Background(), contract, runner, waiter, contractHash, util.Uint160{}, 1, entries)
+	got, err := putContractAccessBox(context.Background(), runner, waiter, contractHash, util.Uint160{}, 1, entries)
 	require.NoError(t, err)
 	require.Equal(t, id, got)
 	require.Len(t, waiter.calls, 2)
@@ -296,18 +409,19 @@ func TestBuildAccessBoxAppendBatches(t *testing.T) {
 	entries := []contractAccessBoxEntry{
 		{keys: [][]byte{{1}, {2}}, value: value},
 	}
+	calls := accessBoxAppendCalls(entries, 2)
 
-	batches, err := buildAccessBoxAppendBatches(contractHash, id, entries)
+	batches, err := buildAccessBoxAppendBatches(contractHash, id, calls)
 	require.NoError(t, err)
 	require.Len(t, batches, 2)
 	for _, batch := range batches {
 		require.LessOrEqual(t, len(batch.script), transaction.MaxScriptLength)
 	}
 
-	_, err = buildAccessBoxAppendBatches(contractHash, id, []contractAccessBoxEntry{{
+	_, err = buildAccessBoxAppendBatches(contractHash, id, accessBoxAppendCalls([]contractAccessBoxEntry{{
 		keys:  [][]byte{{1}},
 		value: bytes.Repeat([]byte{4}, transaction.MaxScriptLength),
-	}})
+	}}, 2))
 	require.ErrorContains(t, err, "does not fit")
 }
 
@@ -359,40 +473,40 @@ func accessBoxEventResult(events ...state.NotificationEvent) *state.AppExecResul
 	return &state.AppExecResult{Execution: state.Execution{Events: events}}
 }
 
-type fakeAccessBoxContract struct {
-	putHash  util.Uint256
-	putVUB   uint32
-	putErr   error
-	category string
-	putKeys  [][]byte
-	putValue []byte
+func itemBytes(t *testing.T, item stackitem.Item) []byte {
+	t.Helper()
+	result, err := item.TryBytes()
+	require.NoError(t, err)
+	return result
 }
 
-func (c *fakeAccessBoxContract) Put(_ util.Uint160, category string, _ *big.Int, keys [][]byte, value []byte) (util.Uint256, uint32, error) {
-	c.category = category
-	c.putKeys = keys
-	c.putValue = value
-	if c.putHash == (util.Uint256{}) {
-		c.putHash[0] = 1
-	}
-	return c.putHash, c.putVUB, c.putErr
+func itemInteger(t *testing.T, item stackitem.Item) *big.Int {
+	t.Helper()
+	result, err := item.TryInteger()
+	require.NoError(t, err)
+	return result
 }
 
 type fakeAccessBoxRunner struct {
 	hashes  []util.Uint256
 	vubs    []uint32
 	err     error
+	errs    []error
 	scripts [][]byte
 }
 
 func (r *fakeAccessBoxRunner) SendRun(script []byte) (util.Uint256, uint32, error) {
 	r.scripts = append(r.scripts, append([]byte(nil), script...))
 	i := len(r.scripts) - 1
-	if i < len(r.hashes) {
-		return r.hashes[i], r.vubs[i], r.err
+	err := r.err
+	if i < len(r.errs) {
+		err = r.errs[i]
 	}
-	if r.err != nil {
-		return util.Uint256{}, 0, r.err
+	if i < len(r.hashes) {
+		return r.hashes[i], r.vubs[i], err
+	}
+	if err != nil {
+		return util.Uint256{}, 0, err
 	}
 	var hash util.Uint256
 	hash[0] = byte(i + 2)
