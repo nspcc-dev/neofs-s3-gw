@@ -8,12 +8,15 @@ This document outlines major changes between releases.
 - Support for `STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` uploads (#1399)
 - SSE-C support in `PostObject` (#1433)
 - Read S3 access boxes from the `accessbox.neofs` contract (#1366)
+- `x-amz-checksum-*` of `PutObject`, sent as headers or in a trailer, stored and returned by `PutObject`, `GetObject`, `HeadObject` and `GetObjectAttributes` (#1434)
+- `x-amz-checksum-*` returned by `UploadPart` (#1434)
 
 ### Changed
 - `s3-authmate issue-secret --contract-access-box` stores issued credentials in the `accessbox.neofs` contract (#1366)
 - Presigned URLs dated up to 15 minutes ahead of the gateway clock are accepted (#1409)
 - Bucket policy `Allow` for `s3:*` or `*` grants all operations instead of being ignored (#1413)
 - SSE-S3 and SSE-KMS requests are answered with 422 instead of storing the object unencrypted (#1431)
+- `PutObject` with a checksum trailer buffers the payload up to the maximum object size, twice that with `internal_slicer` (#1434)
 
 ### Fixed
 - Quoted, listed and `*` ETags in `If-Match` and `If-None-Match` of `GetObject`, `HeadObject`, `GetObjectAttributes` and the copy-source headers of `CopyObject` and `UploadPartCopy` not matching the object (#1437)

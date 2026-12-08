@@ -271,6 +271,7 @@ func (h *handler) PutObjectHandler(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(api.AmzVersionID, objInfo.VersionID())
 	}
 
+	writeChecksumHeaders(w.Header(), objInfo.Headers)
 	w.Header().Set(api.ETag, objInfo.HashSum)
 	api.WriteSuccessResponseHeadersOnly(w)
 }
@@ -325,6 +326,13 @@ func (h *handler) putObjectAttempt(w http.ResponseWriter, r *http.Request, attem
 		return nil, nil, false
 	}
 
+	// Attributes are not encrypted, a checksum would reveal the content.
+	var trailer http.Header
+	if !encryptionParams.Enabled() {
+		copyChecksumHeaders(metadata, r.Header)
+		trailer = api.BodyTrailer(r.Body)
+	}
+
 	cl, err := contentLengthFromRequest(r)
 	if err != nil {
 		h.logAndSendError(w, "content length parse failed", reqInfo, err)
@@ -341,6 +349,7 @@ func (h *handler) putObjectAttempt(w http.ResponseWriter, r *http.Request, attem
 		Header:     metadata,
 		Encryption: encryptionParams,
 		Tags:       tagSet,
+		Trailer:    trailer,
 	}
 
 	params.Lock, err = formObjectLock(r.Context(), bktInfo, bktInfo.Settings.LockConfiguration, r.Header)
@@ -1069,5 +1078,33 @@ func copyStandardHeaders(metadata map[string]string, header http.Header) {
 		if value := header.Get(name); len(value) > 0 {
 			metadata[name] = value
 		}
+	}
+}
+
+// copyChecksumHeaders stores the x-amz-checksum-* headers of the request in
+// the object's metadata. The body has been checked against them, a mismatch
+// fails the upload.
+func copyChecksumHeaders(metadata map[string]string, header http.Header) {
+	for _, name := range api.ChecksumObjectHeaders {
+		if value := header.Get(name); len(value) > 0 {
+			metadata[name] = value
+		}
+	}
+}
+
+// writeChecksumHeaders returns the checksums stored with an object. They are
+// always computed over the whole object.
+func writeChecksumHeaders(h http.Header, headers map[string]string) {
+	var found bool
+
+	for _, name := range api.ChecksumObjectHeaders {
+		if value := headers[name]; value != "" {
+			h.Set(name, value)
+			found = true
+		}
+	}
+
+	if found {
+		h.Set(api.AmzChecksumType, "FULL_OBJECT")
 	}
 }
