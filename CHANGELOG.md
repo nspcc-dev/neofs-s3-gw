@@ -5,6 +5,20 @@ This document outlines major changes between releases.
 ## [Unreleased]
 
 ### Added
+
+### Changed
+
+### Fixed
+
+### Updated
+
+### Removed
+
+### Upgrading from 0.49.0
+
+## [0.49.0] - 2026-12-08
+
+### Added
 - Support for `STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER` uploads (#1399)
 - SSE-C support in `PostObject` (#1433)
 - Read S3 access boxes from the `accessbox.neofs` contract (#1366)
@@ -38,8 +52,8 @@ This document outlines major changes between releases.
 - Presigned URLs with a malformed or negative `X-Amz-Expires` or without a required parameter answered with 403 instead of 400 (#1403)
 - Presigned URLs and POST forms with a malformed `X-Amz-Date` answered with 403 instead of 400 (#1403)
 - Unsupported `x-amz-trailer` value answered with 403 instead of 400 (#1403)
-- Panic on a `STREAMING-UNSIGNED-PAYLOAD-TRAILER` upload without `x-amz-trailer`
-- Unsigned `x-amz-trailer` header ignored for signed requests
+- Panic on a `STREAMING-UNSIGNED-PAYLOAD-TRAILER` upload without `x-amz-trailer` (#1423)
+- Unsigned `x-amz-trailer` header ignored for signed requests (#1423)
 - 500 instead of 403 when the storage node denies an object search, e.g. `ListParts` for another user's upload (#1411)
 - Bucket policy `Deny` for `s3:*` or an unsupported action saved without denying anything (#1413)
 - Bucket policy `Deny` following an `Allow` for the same operation stored as `Allow` (#1413)
@@ -65,8 +79,6 @@ This document outlines major changes between releases.
 - github.com/nspcc-dev/neofs-contract v0.28.0 => v0.29.0 (#1439)
 - github.com/aws/aws-sdk-go-v2 v1.48.0 => v1.49.0 (#1439)
 - github.com/aws/aws-sdk-go-v2/credentials v1.21.1 => v1.21.7 (#1439)
-
-### Removed
 
 ### Upgrading from 0.48.1
 This gateway requires NeoFS node 0.59.0.
@@ -1254,4 +1266,5 @@ releases.
 [0.47.0]: https://github.com/nspcc-dev/neofs-s3-gw/compare/v0.46.0...v0.47.0
 [0.48.0]: https://github.com/nspcc-dev/neofs-s3-gw/compare/v0.47.0...v0.48.0
 [0.48.1]: https://github.com/nspcc-dev/neofs-s3-gw/compare/v0.48.0...v0.48.1
-[Unreleased]: https://github.com/nspcc-dev/neofs-s3-gw/compare/v0.48.1...master
+[0.49.0]: https://github.com/nspcc-dev/neofs-s3-gw/compare/v0.48.1...v0.49.0
+[Unreleased]: https://github.com/nspcc-dev/neofs-s3-gw/compare/v0.49.0...master
