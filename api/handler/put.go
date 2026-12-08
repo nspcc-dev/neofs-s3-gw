@@ -271,6 +271,7 @@ func (h *handler) PutObjectHandler(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(api.AmzVersionID, objInfo.VersionID())
 	}
 
+	writeChecksumHeaders(w.Header(), objInfo.Headers)
 	w.Header().Set(api.ETag, objInfo.HashSum)
 	api.WriteSuccessResponseHeadersOnly(w)
 }
@@ -325,6 +326,13 @@ func (h *handler) putObjectAttempt(w http.ResponseWriter, r *http.Request, attem
 		return nil, nil, false
 	}
 
+	// Attributes are not encrypted, a checksum would reveal the content.
+	var trailer http.Header
+	if !encryptionParams.Enabled() {
+		copyChecksumHeaders(metadata, r.Header)
+		trailer = api.BodyTrailer(r.Body)
+	}
+
 	cl, err := contentLengthFromRequest(r)
 	if err != nil {
 		h.logAndSendError(w, "content length parse failed", reqInfo, err)
@@ -341,6 +349,7 @@ func (h *handler) putObjectAttempt(w http.ResponseWriter, r *http.Request, attem
 		Header:     metadata,
 		Encryption: encryptionParams,
 		Tags:       tagSet,
+		Trailer:    trailer,
 	}
 
 	params.Lock, err = formObjectLock(r.Context(), bktInfo, bktInfo.Settings.LockConfiguration, r.Header)
@@ -571,6 +580,17 @@ func (h *handler) PostObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	checksums, err := postChecksums(r)
+	if err != nil {
+		h.logAndSendError(w, "invalid checksum", reqInfo, err)
+		return
+	}
+
+	// Attributes are not encrypted, a checksum would reveal the content.
+	if !encryptionParams.Enabled() {
+		maps.Copy(metadata, checksums)
+	}
+
 	if tagging := auth.MultipartFormValue(r, "tagging"); tagging != "" {
 		buffer := bytes.NewBufferString(tagging)
 		tagSet, err = readTagSet(buffer)
@@ -596,6 +616,11 @@ func (h *handler) PostObject(w http.ResponseWriter, r *http.Request) {
 	}
 	if !policy.CheckContentLength(size) {
 		h.logAndSendError(w, "invalid content-length", reqInfo, s3errors.GetAPIError(s3errors.ErrInvalidArgument))
+		return
+	}
+
+	if contentReader, err = api.VerifyChecksums(contentReader, checksums); err != nil {
+		h.logAndSendError(w, "invalid checksum", reqInfo, err)
 		return
 	}
 
@@ -649,6 +674,8 @@ func (h *handler) PostObject(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(api.AmzServerSideEncryptionCustomerAlgorithm, layer.AESEncryptionAlgorithm)
 		w.Header().Set(api.AmzServerSideEncryptionCustomerKeyMD5, base64.StdEncoding.EncodeToString(keyMD5[:]))
 	}
+
+	writeChecksumHeaders(w.Header(), objInfo.Headers)
 
 	if redirectURL := auth.MultipartFormValue(r, "success_action_redirect"); redirectURL != "" {
 		if u, err := url.Parse(redirectURL); err == nil {
@@ -1069,5 +1096,58 @@ func copyStandardHeaders(metadata map[string]string, header http.Header) {
 		if value := header.Get(name); len(value) > 0 {
 			metadata[name] = value
 		}
+	}
+}
+
+// copyChecksumHeaders stores the x-amz-checksum-* headers of the request in
+// the object's metadata. The body has been checked against them, a mismatch
+// fails the upload.
+func copyChecksumHeaders(metadata map[string]string, header http.Header) {
+	for _, name := range api.ChecksumObjectHeaders {
+		if value := header.Get(name); len(value) > 0 {
+			metadata[name] = value
+		}
+	}
+}
+
+// postChecksums returns the x-amz-checksum-* form fields of PostObject by
+// header name. x-amz-checksum-algorithm needs the field of its algorithm.
+func postChecksums(r *http.Request) (map[string]string, error) {
+	checksums := make(map[string]string)
+
+	for _, name := range api.ChecksumObjectHeaders {
+		if value := auth.MultipartFormValue(r, strings.ToLower(name)); value != "" {
+			checksums[name] = value
+		}
+	}
+
+	if algorithm := auth.MultipartFormValue(r, strings.ToLower(api.AmzChecksumAlgorithm)); algorithm != "" {
+		name := http.CanonicalHeaderKey("x-amz-checksum-" + algorithm)
+		if !slices.Contains(api.ChecksumObjectHeaders, name) {
+			return nil, fmt.Errorf("unsupported checksum algorithm %q: %w", algorithm, s3errors.GetAPIError(s3errors.ErrInvalidRequest))
+		}
+		if _, ok := checksums[name]; !ok {
+			return nil, fmt.Errorf("checksum algorithm %s without %s: %w", algorithm, strings.ToLower(name),
+				s3errors.GetAPIError(s3errors.ErrInvalidRequest))
+		}
+	}
+
+	return checksums, nil
+}
+
+// writeChecksumHeaders returns the checksums stored with an object. They are
+// always computed over the whole object.
+func writeChecksumHeaders(h http.Header, headers map[string]string) {
+	var found bool
+
+	for _, name := range api.ChecksumObjectHeaders {
+		if value := headers[name]; value != "" {
+			h.Set(name, value)
+			found = true
+		}
+	}
+
+	if found {
+		h.Set(api.AmzChecksumType, "FULL_OBJECT")
 	}
 }

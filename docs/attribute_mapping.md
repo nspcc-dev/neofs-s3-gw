@@ -69,6 +69,37 @@ Where the headers are taken from:
 
 These attributes are system metadata, they are never returned as `X-Amz-Meta-*`.
 
+### Checksums
+
+The `X-Amz-Checksum-Crc32`, `X-Amz-Checksum-Crc32c`, `X-Amz-Checksum-Crc64nvme`,
+`X-Amz-Checksum-Sha1` and `X-Amz-Checksum-Sha256` checksums of a `PutObject` request,
+sent as headers or in a trailer (`X-Amz-Trailer`), and the same form fields of a
+`PostObject` request are checked against the payload and stored as attributes named
+exactly like the header. They are returned by `PutObject` and `PostObject`, by
+`GetObjectAttributes` with `Checksum` and, if the request has
+`X-Amz-Checksum-Mode: ENABLED` and no `Range`, by `GetObject` and `HeadObject`,
+together with `X-Amz-Checksum-Type: FULL_OBJECT`.
+
+An object attribute can't be set after its payload is streamed, while a trailer
+comes after the payload. So the payload of an upload with a trailer is read by the
+gateway first: up to the maximum object size it is stored as one object, a larger
+one is split by the gateway with the parent header written last.
+This costs memory: each upload with a trailer holds its payload, or a buffer of
+the maximum object size for a larger one, in the gateway while it is stored.
+Without a trailer the payload is streamed if `internal_slicer` is disabled; if it
+is enabled, the slicer buffers the payload too, so an upload with a trailer holds
+twice as much as one without.
+
+`UploadPart` returns the checksums of the part, they are not stored yet.
+
+`PostObject` with an `X-Amz-Checksum-Algorithm` form field and no form field of
+that checksum fails with `InvalidRequest`.
+
+They are not stored for SSE-C objects and multipart uploads.
+`CopyObject` keeps them with the `COPY` metadata directive and drops them with
+`REPLACE`.
+They are system metadata too.
+
 ### User metadata
 
 Each `X-Amz-Meta-<name>` request header is stored as an attribute with the
