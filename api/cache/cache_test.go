@@ -141,24 +141,6 @@ func TestObjectCacheType(t *testing.T) {
 	assertInvalidCacheEntry(t, cache.GetObject(addr), observedLog)
 }
 
-func TestObjectInfoCacheType(t *testing.T) {
-	logger, observedLog := getObservedLogger()
-	cache := NewSystemCache(DefaultSystemConfig(logger))
-
-	key := "key"
-	objInfo := &data.ObjectInfo{Name: key}
-
-	err := cache.PutObject(key, objInfo)
-	require.NoError(t, err)
-	val := cache.GetObject(key)
-	require.Equal(t, objInfo, val)
-	require.Equal(t, 0, observedLog.Len())
-
-	err = cache.cache.Set(key, "tmp")
-	require.NoError(t, err)
-	assertInvalidCacheEntry(t, cache.GetObject(key), observedLog)
-}
-
 func assertInvalidCacheEntry(t *testing.T, val any, observedLog *observer.ObservedLogs) {
 	require.Nil(t, val)
 	require.Equal(t, 1, observedLog.Len())

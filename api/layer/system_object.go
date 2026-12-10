@@ -85,7 +85,6 @@ func (n *layer) PutLockInfo(ctx context.Context, p *PutLockInfoParams) (err erro
 		lockInfo.SetRetention(retentionOID, newLock.Retention.Until.UTC().Format(time.RFC3339), newLock.Retention.IsCompliance)
 	}
 
-	n.cache.PutLockInfo(n.Owner(ctx), lockObjectKey(p.ObjVersion), lockInfo)
 	n.cache.DeleteObjectName(p.ObjVersion.BktInfo.CID, p.ObjVersion.ObjectName)
 
 	return nil
@@ -194,11 +193,6 @@ func (n *layer) putLockObject(ctx context.Context, bktInfo *data.BucketInfo, obj
 }
 
 func (n *layer) GetLockInfo(ctx context.Context, objVersion *ObjectVersion) (*data.LockInfo, error) {
-	owner := n.Owner(ctx)
-	if lockInfo := n.cache.GetLockInfo(owner, lockObjectKey(objVersion)); lockInfo != nil {
-		return lockInfo, nil
-	}
-
 	lockInfo, err := n.getLockDataFromObjects(ctx, objVersion.BktInfo, objVersion.ObjectName, objVersion.VersionID)
 	if err != nil && !errors.Is(err, ErrNodeNotFound) {
 		return nil, err
@@ -207,16 +201,7 @@ func (n *layer) GetLockInfo(ctx context.Context, objVersion *ObjectVersion) (*da
 		lockInfo = &data.LockInfo{}
 	}
 
-	if !lockInfo.LegalHold().IsZero() || !lockInfo.Retention().IsZero() {
-		n.cache.PutLockInfo(owner, lockObjectKey(objVersion), lockInfo)
-	}
-
 	return lockInfo, nil
-}
-
-func lockObjectKey(objVersion *ObjectVersion) string {
-	// todo reconsider forming name since versionID can be "null" or ""
-	return ".lock." + objVersion.BktInfo.CID.EncodeToString() + "." + objVersion.ObjectName + "." + objVersion.VersionID
 }
 
 // PutBucketSettings stores bucket settings. We should save the latest file version only.

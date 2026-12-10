@@ -16,7 +16,6 @@ type Cache struct {
 	namesCache     *cache.ObjectsNameCache
 	bucketCache    *cache.BucketCache
 	bucketACLCache *cache.BucketACLCache
-	systemCache    *cache.SystemCache
 	accessCache    *cache.AccessControlCache
 }
 
@@ -27,7 +26,6 @@ type CachesConfig struct {
 	Names         *cache.Config
 	Buckets       *cache.Config
 	BucketACLs    *cache.Config
-	System        *cache.Config
 	AccessControl *cache.Config
 }
 
@@ -39,7 +37,6 @@ func DefaultCachesConfigs(logger *zap.Logger) *CachesConfig {
 		Names:         cache.DefaultObjectsNameConfig(logger),
 		Buckets:       cache.DefaultBucketConfig(logger),
 		BucketACLs:    cache.DefaultBucketACLCacheConfig(logger),
-		System:        cache.DefaultSystemConfig(logger),
 		AccessControl: cache.DefaultAccessControlConfig(logger),
 	}
 }
@@ -51,7 +48,6 @@ func NewCache(cfg *CachesConfig) *Cache {
 		namesCache:     cache.NewObjectsNameCache(cfg.Names),
 		bucketCache:    cache.NewBucketCache(cfg.Buckets),
 		bucketACLCache: cache.NewEACLCache(cfg.BucketACLs),
-		systemCache:    cache.NewSystemCache(cfg.System),
 		accessCache:    cache.NewAccessControlCache(cfg.AccessControl),
 	}
 }
@@ -135,46 +131,6 @@ func (c *Cache) PutObject(owner user.ID, extObjInfo *data.ExtendedObjectInfo) {
 	}
 
 	if err := c.accessCache.Put(owner, extObjInfo.ObjectInfo.Address().EncodeToString()); err != nil {
-		c.logger.Warn("couldn't cache access control operation", zap.Error(err))
-	}
-}
-
-func (c *Cache) GetTagging(owner user.ID, key string) map[string]string {
-	if !c.accessCache.Get(owner, key) {
-		return nil
-	}
-
-	return c.systemCache.GetTagging(key)
-}
-
-func (c *Cache) PutTagging(owner user.ID, key string, tags map[string]string) {
-	if err := c.systemCache.PutTagging(key, tags); err != nil {
-		c.logger.Error("couldn't cache tags", zap.Error(err))
-	}
-
-	if err := c.accessCache.Put(owner, key); err != nil {
-		c.logger.Warn("couldn't cache access control operation", zap.Error(err))
-	}
-}
-
-func (c *Cache) DeleteTagging(key string) {
-	c.systemCache.Delete(key)
-}
-
-func (c *Cache) GetLockInfo(owner user.ID, key string) *data.LockInfo {
-	if !c.accessCache.Get(owner, key) {
-		return nil
-	}
-
-	return c.systemCache.GetLockInfo(key)
-}
-
-func (c *Cache) PutLockInfo(owner user.ID, key string, lockInfo *data.LockInfo) {
-	if err := c.systemCache.PutLockInfo(key, lockInfo); err != nil {
-		c.logger.Error("couldn't cache lock info", zap.Error(err))
-	}
-
-	if err := c.accessCache.Put(owner, key); err != nil {
 		c.logger.Warn("couldn't cache access control operation", zap.Error(err))
 	}
 }

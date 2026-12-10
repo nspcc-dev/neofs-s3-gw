@@ -92,10 +92,6 @@ cache:
   buckets:
     lifetime: 1m
     size: 500
-  # Cache for system objects in a bucket: bucket settings, notification configuration etc
-  system:
-    lifetime: 2m
-    size: 1000
   # Cache of decoded access boxes. Contract-backed entries are never retained
   # past their expiry. A cached entry can keep a revoked or removed contract
   # access box usable until it expires.

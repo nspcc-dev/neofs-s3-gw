@@ -68,8 +68,6 @@ const ( // Settings.
 	cfgBucketsCacheSize           = "cache.buckets.size"
 	cfgNamesCacheLifetime         = "cache.names.lifetime"
 	cfgNamesCacheSize             = "cache.names.size"
-	cfgSystemCacheLifetime        = "cache.system.lifetime"
-	cfgSystemCacheSize            = "cache.system.size"
 	cfgAccessBoxCacheLifetime     = "cache.accessbox.lifetime"
 	cfgAccessBoxCacheSize         = "cache.accessbox.size"
 	cfgAccessControlCacheLifetime = "cache.accesscontrol.lifetime"

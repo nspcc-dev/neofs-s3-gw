@@ -1506,8 +1506,6 @@ func (n *layer) DeleteObjectMetaFiles(ctx context.Context, p *ObjectVersion) err
 		}
 	}
 
-	n.cache.DeleteTagging(objectTaggingCacheKey(p))
-
 	return nil
 }
 
