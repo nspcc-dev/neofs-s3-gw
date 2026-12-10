@@ -94,10 +94,6 @@ cache:
   accessbox:
     lifetime: 5m
     size: 10
-  # Cache which stores owner to cache operation mapping
-  accesscontrol:
-    lifetime: 1m
-    size: 100000
 
 nats:
   enabled: true

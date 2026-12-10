@@ -2,19 +2,28 @@ package cache
 
 import (
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/bluele/gcache"
 	"github.com/nspcc-dev/neofs-s3-gw/api/data"
+	"github.com/nspcc-dev/neofs-sdk-go/user"
 	"go.uber.org/zap"
 )
 
 // ObjectsNameCache provides lru cache for objects.
 // This cache contains the result of the current version lookup by object name.
-// Key is containerID+objectName.
+// Key is containerID+objectName. An entry is served only to owners that have
+// already made the lookup in NeoFS, which is the one checking access.
 type ObjectsNameCache struct {
 	cache  namesStore
 	logger *zap.Logger
+}
+
+// namesEntry is never changed after it's put to cache.
+type namesEntry struct {
+	info   *data.ComprehensiveObjectInfo
+	owners map[user.ID]struct{}
 }
 
 type namesStore interface {
@@ -62,15 +71,28 @@ func (o *ObjectsNameCache) Enabled() bool {
 	return !noOp
 }
 
-// Get returns a cached object. Returns nil if value is missing or the cache is
-// disabled.
-func (o *ObjectsNameCache) Get(key string) *data.ComprehensiveObjectInfo {
+// Get returns a cached object. Returns nil if value is missing, owner hasn't
+// put it or the cache is disabled.
+func (o *ObjectsNameCache) Get(owner user.ID, key string) *data.ComprehensiveObjectInfo {
+	entry := o.get(key)
+	if entry == nil {
+		return nil
+	}
+
+	if _, ok := entry.owners[owner]; !ok {
+		return nil
+	}
+
+	return entry.info
+}
+
+func (o *ObjectsNameCache) get(key string) *namesEntry {
 	entry, err := o.cache.Get(key)
 	if err != nil {
 		return nil
 	}
 
-	result, ok := entry.(*data.ComprehensiveObjectInfo)
+	result, ok := entry.(*namesEntry)
 	if !ok {
 		o.logger.Warn("invalid cache entry type", zap.String("actual", fmt.Sprintf("%T", entry)),
 			zap.String("expected", fmt.Sprintf("%T", result)))
@@ -80,9 +102,19 @@ func (o *ObjectsNameCache) Get(key string) *data.ComprehensiveObjectInfo {
 	return result
 }
 
-// Put puts an object to cache. It does nothing if the cache is disabled.
-func (o *ObjectsNameCache) Put(key string, info *data.ComprehensiveObjectInfo) error {
-	return o.cache.Set(key, info)
+// Put puts an object to cache and lets owner get it, along with the owners
+// that have put it before. It does nothing if the cache is disabled.
+func (o *ObjectsNameCache) Put(owner user.ID, key string, info *data.ComprehensiveObjectInfo) error {
+	if !o.Enabled() {
+		return nil
+	}
+
+	owners := map[user.ID]struct{}{owner: {}}
+	if entry := o.get(key); entry != nil {
+		maps.Copy(owners, entry.owners)
+	}
+
+	return o.cache.Set(key, &namesEntry{info: info, owners: owners})
 }
 
 // Delete deletes an object from cache. It does nothing if the cache is disabled.

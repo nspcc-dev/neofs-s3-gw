@@ -14,26 +14,23 @@ type Cache struct {
 	namesCache     *cache.ObjectsNameCache
 	bucketCache    *cache.BucketCache
 	bucketACLCache *cache.BucketACLCache
-	accessCache    *cache.AccessControlCache
 }
 
 // CachesConfig contains params for caches.
 type CachesConfig struct {
-	Logger        *zap.Logger
-	Names         *cache.Config
-	Buckets       *cache.Config
-	BucketACLs    *cache.Config
-	AccessControl *cache.Config
+	Logger     *zap.Logger
+	Names      *cache.Config
+	Buckets    *cache.Config
+	BucketACLs *cache.Config
 }
 
 // DefaultCachesConfigs returns filled configs.
 func DefaultCachesConfigs(logger *zap.Logger) *CachesConfig {
 	return &CachesConfig{
-		Logger:        logger,
-		Names:         cache.DefaultObjectsNameConfig(logger),
-		Buckets:       cache.DefaultBucketConfig(logger),
-		BucketACLs:    cache.DefaultBucketACLCacheConfig(logger),
-		AccessControl: cache.DefaultAccessControlConfig(logger),
+		Logger:     logger,
+		Names:      cache.DefaultObjectsNameConfig(logger),
+		Buckets:    cache.DefaultBucketConfig(logger),
+		BucketACLs: cache.DefaultBucketACLCacheConfig(logger),
 	}
 }
 
@@ -43,7 +40,6 @@ func NewCache(cfg *CachesConfig) *Cache {
 		namesCache:     cache.NewObjectsNameCache(cfg.Names),
 		bucketCache:    cache.NewBucketCache(cfg.Buckets),
 		bucketACLCache: cache.NewEACLCache(cfg.BucketACLs),
-		accessCache:    cache.NewAccessControlCache(cfg.AccessControl),
 	}
 }
 
@@ -64,9 +60,7 @@ func (c *Cache) DeleteBucket(name, namespace string) {
 	c.bucketCache.Delete(name, namespace)
 }
 
-// objectNameCacheKey is the key of the current version lookup in the names and access control
-// caches. The prefix keeps it apart from the <cid>/<oid> object keys in the latter, where a name
-// may be equal to an object id.
+// objectNameCacheKey is the key of the current version lookup in the names cache.
 func objectNameCacheKey(cnrID cid.ID, objName string) string {
 	return ".name." + cnrID.EncodeToString() + "." + objName
 }
@@ -74,30 +68,14 @@ func objectNameCacheKey(cnrID cid.ID, objName string) string {
 // GetObjectByName returns the cached current version lookup for the object name, if owner has
 // already made it.
 func (c *Cache) GetObjectByName(owner user.ID, cnrID cid.ID, objName string) *data.ComprehensiveObjectInfo {
-	key := objectNameCacheKey(cnrID, objName)
-
-	info := c.namesCache.Get(key)
-	if info == nil || !c.accessCache.Get(owner, key) {
-		return nil
-	}
-
-	return info
+	return c.namesCache.Get(owner, objectNameCacheKey(cnrID, objName))
 }
 
 func (c *Cache) PutObjectByName(owner user.ID, cnrID cid.ID, objName string, info *data.ComprehensiveObjectInfo) {
-	// Don't fill the shared access control cache with entries nobody reads.
-	if !c.namesCache.Enabled() {
-		return
-	}
-
 	key := objectNameCacheKey(cnrID, objName)
 
-	if err := c.namesCache.Put(key, info); err != nil {
+	if err := c.namesCache.Put(owner, key, info); err != nil {
 		c.logger.Warn("couldn't put object info to name cache", zap.String("key", key), zap.Error(err))
-	}
-
-	if err := c.accessCache.Put(owner, key); err != nil {
-		c.logger.Warn("couldn't cache access control operation", zap.Error(err))
 	}
 }
 

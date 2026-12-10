@@ -62,14 +62,12 @@ const ( // Settings.
 	cfgPoolErrorThreshold = "pool_error_threshold"
 
 	// Caching.
-	cfgBucketsCacheLifetime       = "cache.buckets.lifetime"
-	cfgBucketsCacheSize           = "cache.buckets.size"
-	cfgNamesCacheLifetime         = "cache.names.lifetime"
-	cfgNamesCacheSize             = "cache.names.size"
-	cfgAccessBoxCacheLifetime     = "cache.accessbox.lifetime"
-	cfgAccessBoxCacheSize         = "cache.accessbox.size"
-	cfgAccessControlCacheLifetime = "cache.accesscontrol.lifetime"
-	cfgAccessControlCacheSize     = "cache.accesscontrol.size"
+	cfgBucketsCacheLifetime   = "cache.buckets.lifetime"
+	cfgBucketsCacheSize       = "cache.buckets.size"
+	cfgNamesCacheLifetime     = "cache.names.lifetime"
+	cfgNamesCacheSize         = "cache.names.size"
+	cfgAccessBoxCacheLifetime = "cache.accessbox.lifetime"
+	cfgAccessBoxCacheSize     = "cache.accessbox.size"
 
 	// NATS.
 	cfgEnableNATS             = "nats.enabled"
