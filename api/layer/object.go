@@ -409,8 +409,6 @@ func (n *layer) PutObject(ctx context.Context, p *PutObjectParams) (*data.Extend
 		NodeVersion: newVersion,
 	}
 
-	n.cache.PutObject(owner, extendedObjInfo)
-
 	wg.Wait()
 
 	return extendedObjInfo, nil
@@ -1068,8 +1066,6 @@ func (n *layer) objectDelete(ctx context.Context, bktInfo *data.BucketInfo, idOb
 
 	n.prepareAuthParameters(ctx, &prm.PrmAuth, bktInfo.Owner)
 
-	n.cache.DeleteObject(oid.NewAddress(bktInfo.CID, idObj))
-
 	err := n.neoFS.DeleteObject(ctx, prm)
 
 	reqInfo := api.GetReqInfo(ctx)
@@ -1307,7 +1303,7 @@ func (n *layer) getAllObjectsVersions(ctx context.Context, bkt *data.BucketInfo,
 
 			nv.IsUnversioned = !ver.IsVersioned
 
-			if oi = n.objectInfoFromObjectsCacheOrNeoFS(ctx, bkt, &nv, prefix, delimiter); oi == nil {
+			if oi = n.objectInfoFromNeoFS(ctx, bkt, &nv, prefix, delimiter); oi == nil {
 				continue
 			}
 		}
@@ -1382,14 +1378,9 @@ func triageExtendedObjects(allObjects []*data.ExtendedObjectInfo) (prefixes []st
 	return
 }
 
-func (n *layer) objectInfoFromObjectsCacheOrNeoFS(ctx context.Context, bktInfo *data.BucketInfo, node *data.NodeVersion, prefix, delimiter string) (oi *data.ObjectInfo) {
+func (n *layer) objectInfoFromNeoFS(ctx context.Context, bktInfo *data.BucketInfo, node *data.NodeVersion, prefix, delimiter string) (oi *data.ObjectInfo) {
 	if oiDir := tryDirectory(bktInfo, node, prefix, delimiter); oiDir != nil {
 		return oiDir
-	}
-
-	owner := n.Owner(ctx)
-	if extInfo := n.cache.GetObject(owner, oid.NewAddress(bktInfo.CID, node.OID)); extInfo != nil {
-		return extInfo.ObjectInfo
 	}
 
 	meta, err := n.objectHead(ctx, bktInfo, node.OID)
@@ -1403,7 +1394,6 @@ func (n *layer) objectInfoFromObjectsCacheOrNeoFS(ctx context.Context, bktInfo *
 		n.log.Warn("could not unpack object meta", zap.Error(err))
 		return nil
 	}
-	n.cache.PutObject(owner, &data.ExtendedObjectInfo{ObjectInfo: oi, NodeVersion: node})
 
 	return oi
 }

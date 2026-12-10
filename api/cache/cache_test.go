@@ -112,35 +112,6 @@ func TestObjectNamesCacheDisabled(t *testing.T) {
 	require.False(t, cache.Delete("name"))
 }
 
-func TestObjectCacheType(t *testing.T) {
-	logger, observedLog := getObservedLogger()
-	cache := New(DefaultObjectsConfig(logger))
-
-	addr := oidtest.Address()
-
-	extObjInfo := &data.ExtendedObjectInfo{
-		ObjectInfo: &data.ObjectInfo{
-			ID:  addr.Object(),
-			CID: addr.Container(),
-		},
-		NodeVersion: &data.NodeVersion{
-			FilePath:      "obj",
-			IsUnversioned: true,
-		},
-		IsLatest: true,
-	}
-
-	err := cache.PutObject(extObjInfo)
-	require.NoError(t, err)
-	val := cache.GetObject(addr)
-	require.Equal(t, extObjInfo, val)
-	require.Equal(t, 0, observedLog.Len())
-
-	err = cache.cache.Set(addr, "tmp")
-	require.NoError(t, err)
-	assertInvalidCacheEntry(t, cache.GetObject(addr), observedLog)
-}
-
 func assertInvalidCacheEntry(t *testing.T, val any, observedLog *observer.ObservedLogs) {
 	require.Nil(t, val)
 	require.Equal(t, 1, observedLog.Len())

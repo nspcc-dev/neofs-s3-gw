@@ -62,8 +62,6 @@ const ( // Settings.
 	cfgPoolErrorThreshold = "pool_error_threshold"
 
 	// Caching.
-	cfgObjectsCacheLifetime       = "cache.objects.lifetime"
-	cfgObjectsCacheSize           = "cache.objects.size"
 	cfgBucketsCacheLifetime       = "cache.buckets.lifetime"
 	cfgBucketsCacheSize           = "cache.buckets.size"
 	cfgNamesCacheLifetime         = "cache.names.lifetime"

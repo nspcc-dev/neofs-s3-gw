@@ -369,9 +369,6 @@ logger:
 
 ```yaml
 cache:
-  objects:
-    lifetime: 300s
-    size: 150
   names:
     lifetime: 0s
     size: 1000
@@ -388,7 +385,6 @@ cache:
 
 | Parameter       | Type                              | Default value                     | Description                                                                            |
 |-----------------|-----------------------------------|-----------------------------------|----------------------------------------------------------------------------------------|
-| `objects`       | [Cache config](#cache-subsection) | `lifetime: 5m`<br>`size: 1000000` | Cache for objects (NeoFS headers).                                                     |
 | `names`         | [Cache config](#cache-subsection) | `lifetime: 0s`<br>`size: 10000`   | Cache of current version lookups by object name (object ID, tags and lock info) used by GET and HEAD. Zero `lifetime` disables it, which is the default: the cache doesn't see changes made through other gateway instances and speeds up only requests for very small objects. |
 | `buckets`       | [Cache config](#cache-subsection) | `lifetime: 60s`<br>`size: 1000`   | Cache which contains mapping of bucket name to bucket info.                            |
 | `accessbox`     | [Cache config](#cache-subsection) | `lifetime: 10m`<br>`size: 100`    | Cache of decoded access boxes. Contract-backed entries are never retained past their expiry. A cached entry can keep a box affected by `Revoke`, `RevokeOwner`, or `Remove` usable until it expires. |

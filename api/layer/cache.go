@@ -5,14 +5,12 @@ import (
 	"github.com/nspcc-dev/neofs-s3-gw/api/data"
 	cid "github.com/nspcc-dev/neofs-sdk-go/container/id"
 	"github.com/nspcc-dev/neofs-sdk-go/eacl"
-	oid "github.com/nspcc-dev/neofs-sdk-go/object/id"
 	"github.com/nspcc-dev/neofs-sdk-go/user"
 	"go.uber.org/zap"
 )
 
 type Cache struct {
 	logger         *zap.Logger
-	objCache       *cache.ObjectsCache
 	namesCache     *cache.ObjectsNameCache
 	bucketCache    *cache.BucketCache
 	bucketACLCache *cache.BucketACLCache
@@ -22,7 +20,6 @@ type Cache struct {
 // CachesConfig contains params for caches.
 type CachesConfig struct {
 	Logger        *zap.Logger
-	Objects       *cache.Config
 	Names         *cache.Config
 	Buckets       *cache.Config
 	BucketACLs    *cache.Config
@@ -33,7 +30,6 @@ type CachesConfig struct {
 func DefaultCachesConfigs(logger *zap.Logger) *CachesConfig {
 	return &CachesConfig{
 		Logger:        logger,
-		Objects:       cache.DefaultObjectsConfig(logger),
 		Names:         cache.DefaultObjectsNameConfig(logger),
 		Buckets:       cache.DefaultBucketConfig(logger),
 		BucketACLs:    cache.DefaultBucketACLCacheConfig(logger),
@@ -44,7 +40,6 @@ func DefaultCachesConfigs(logger *zap.Logger) *CachesConfig {
 func NewCache(cfg *CachesConfig) *Cache {
 	return &Cache{
 		logger:         cfg.Logger,
-		objCache:       cache.New(cfg.Objects),
 		namesCache:     cache.NewObjectsNameCache(cfg.Names),
 		bucketCache:    cache.NewBucketCache(cfg.Buckets),
 		bucketACLCache: cache.NewEACLCache(cfg.BucketACLs),
@@ -109,30 +104,6 @@ func (c *Cache) PutObjectByName(owner user.ID, cnrID cid.ID, objName string, inf
 // DeleteObjectName drops the cached current version lookup for the object name.
 func (c *Cache) DeleteObjectName(cnrID cid.ID, objName string) {
 	c.namesCache.Delete(objectNameCacheKey(cnrID, objName))
-}
-
-func (c *Cache) DeleteObject(addr oid.Address) {
-	c.objCache.Delete(addr)
-}
-
-func (c *Cache) GetObject(owner user.ID, addr oid.Address) *data.ExtendedObjectInfo {
-	if !c.accessCache.Get(owner, addr.String()) {
-		return nil
-	}
-
-	return c.objCache.GetObject(addr)
-}
-
-func (c *Cache) PutObject(owner user.ID, extObjInfo *data.ExtendedObjectInfo) {
-	if err := c.objCache.PutObject(extObjInfo); err != nil {
-		c.logger.Warn("couldn't add object to cache", zap.Error(err),
-			zap.String("object_name", extObjInfo.ObjectInfo.Name), zap.String("bucket_name", extObjInfo.ObjectInfo.Bucket),
-			zap.String("cid", extObjInfo.ObjectInfo.CID.EncodeToString()), zap.String("oid", extObjInfo.ObjectInfo.ID.EncodeToString()))
-	}
-
-	if err := c.accessCache.Put(owner, extObjInfo.ObjectInfo.Address().EncodeToString()); err != nil {
-		c.logger.Warn("couldn't cache access control operation", zap.Error(err))
-	}
 }
 
 func (c *Cache) GetBucketACL(id cid.ID) *eacl.Table {
