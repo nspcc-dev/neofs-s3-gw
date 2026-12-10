@@ -25,7 +25,6 @@ import (
 
 	"github.com/minio/sio"
 	"github.com/nspcc-dev/neofs-s3-gw/api"
-	"github.com/nspcc-dev/neofs-s3-gw/api/cache"
 	"github.com/nspcc-dev/neofs-s3-gw/api/data"
 	"github.com/nspcc-dev/neofs-s3-gw/api/s3errors"
 	"github.com/nspcc-dev/neofs-s3-gw/api/s3headers"
@@ -1232,21 +1231,13 @@ func (n *layer) getLatestObjectsVersions(ctx context.Context, p allObjectParams)
 		return nil, "", nil
 	}
 
-	owner := n.Owner(ctx)
-	cacheKey := cache.CreateObjectsListCacheKey(p.Bucket.CID, p.Prefix, true)
-	nodeVersions := n.cache.GetList(owner, cacheKey)
-
-	var latestVersions []prefixSearchResult
-
-	if nodeVersions == nil {
-		latestVersions, next, err = n.searchLatestVersionsByPrefix(ctx, p)
-		if err != nil {
-			if errors.Is(err, ErrNodeNotFound) {
-				return nil, "", nil
-			}
-
-			return nil, "", err
+	latestVersions, next, err := n.searchLatestVersionsByPrefix(ctx, p)
+	if err != nil {
+		if errors.Is(err, ErrNodeNotFound) {
+			return nil, "", nil
 		}
+
+		return nil, "", err
 	}
 
 	if len(latestVersions) == 0 {
@@ -1258,7 +1249,7 @@ func (n *layer) getLatestObjectsVersions(ctx context.Context, p allObjectParams)
 	}
 
 	slices.SortFunc(latestVersions, sortFunc)
-	existed := make(map[string]struct{}, len(nodeVersions)) // to squash the same directories
+	existed := make(map[string]struct{}) // to squash the same directories
 
 	for _, ver := range latestVersions {
 		if shouldSkip(ver, p, existed) {

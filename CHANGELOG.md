@@ -13,8 +13,10 @@ This document outlines major changes between releases.
 ### Updated
 
 ### Removed
+- Unused `cache.list` configuration section and the objects list cache behind it (#1442)
 
 ### Upgrading from 0.49.0
+Remove the `cache.list` section (`S3_GW_CACHE_LIST_*` variables) from the configuration, it's not used.
 
 ## [0.49.0] - 2026-12-08
 

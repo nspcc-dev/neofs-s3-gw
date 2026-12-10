@@ -372,9 +372,6 @@ cache:
   objects:
     lifetime: 300s
     size: 150
-  list:
-    lifetime: 1m
-    size: 100
   names:
     lifetime: 0s
     size: 1000
@@ -395,7 +392,6 @@ cache:
 | Parameter       | Type                              | Default value                     | Description                                                                            |
 |-----------------|-----------------------------------|-----------------------------------|----------------------------------------------------------------------------------------|
 | `objects`       | [Cache config](#cache-subsection) | `lifetime: 5m`<br>`size: 1000000` | Cache for objects (NeoFS headers).                                                     |
-| `list`          | [Cache config](#cache-subsection) | `lifetime: 60s`<br>`size: 100000` | Cache which keeps lists of objects in buckets.                                         |
 | `names`         | [Cache config](#cache-subsection) | `lifetime: 0s`<br>`size: 10000`   | Cache of current version lookups by object name (object ID, tags and lock info) used by GET and HEAD. Zero `lifetime` disables it, which is the default: the cache doesn't see changes made through other gateway instances and speeds up only requests for very small objects. |
 | `buckets`       | [Cache config](#cache-subsection) | `lifetime: 60s`<br>`size: 1000`   | Cache which contains mapping of bucket name to bucket info.                            |
 | `system`        | [Cache config](#cache-subsection) | `lifetime: 5m`<br>`size: 10000`   | Cache for system objects in a bucket: bucket settings, notification configuration etc. |

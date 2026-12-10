@@ -6,7 +6,6 @@ import (
 
 	"github.com/nspcc-dev/neofs-s3-gw/api/data"
 	"github.com/nspcc-dev/neofs-s3-gw/creds/accessbox"
-	cidtest "github.com/nspcc-dev/neofs-sdk-go/container/id/test"
 	oidtest "github.com/nspcc-dev/neofs-sdk-go/object/id/test"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -140,31 +139,6 @@ func TestObjectCacheType(t *testing.T) {
 	err = cache.cache.Set(addr, "tmp")
 	require.NoError(t, err)
 	assertInvalidCacheEntry(t, cache.GetObject(addr), observedLog)
-}
-
-func TestObjectsListCacheType(t *testing.T) {
-	logger, observedLog := getObservedLogger()
-	cache := NewObjectsListCache(DefaultObjectsListConfig(logger))
-
-	cnrID := cidtest.ID()
-	key := ObjectsListKey{cid: cnrID, prefix: "obj"}
-	versions := []*data.NodeVersion{{OID: oidtest.ID()}}
-
-	err := cache.PutVersions(key, versions)
-	require.NoError(t, err)
-	val := cache.GetVersions(key)
-	require.Equal(t, versions, val)
-	require.Equal(t, 0, observedLog.Len())
-
-	err = cache.cache.Set(key, "tmp")
-	require.NoError(t, err)
-	assertInvalidCacheEntry(t, cache.GetVersions(key), observedLog)
-
-	err = cache.cache.Set("key", "tmp")
-	require.NoError(t, err)
-	cache.CleanCacheEntriesContainingObject(key.prefix, cnrID)
-	require.Equal(t, 2, observedLog.Len())
-	require.Equal(t, observedLog.All()[1].Message, "invalid cache key type")
 }
 
 func TestObjectInfoCacheType(t *testing.T) {

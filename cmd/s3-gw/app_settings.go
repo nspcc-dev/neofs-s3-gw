@@ -64,8 +64,6 @@ const ( // Settings.
 	// Caching.
 	cfgObjectsCacheLifetime       = "cache.objects.lifetime"
 	cfgObjectsCacheSize           = "cache.objects.size"
-	cfgListObjectsCacheLifetime   = "cache.list.lifetime"
-	cfgListObjectsCacheSize       = "cache.list.size"
 	cfgBucketsCacheLifetime       = "cache.buckets.lifetime"
 	cfgBucketsCacheSize           = "cache.buckets.size"
 	cfgNamesCacheLifetime         = "cache.names.lifetime"

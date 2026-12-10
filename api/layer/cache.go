@@ -12,7 +12,6 @@ import (
 
 type Cache struct {
 	logger         *zap.Logger
-	listsCache     *cache.ObjectsListCache
 	objCache       *cache.ObjectsCache
 	namesCache     *cache.ObjectsNameCache
 	bucketCache    *cache.BucketCache
@@ -25,7 +24,6 @@ type Cache struct {
 type CachesConfig struct {
 	Logger        *zap.Logger
 	Objects       *cache.Config
-	ObjectsList   *cache.Config
 	Names         *cache.Config
 	Buckets       *cache.Config
 	BucketACLs    *cache.Config
@@ -38,7 +36,6 @@ func DefaultCachesConfigs(logger *zap.Logger) *CachesConfig {
 	return &CachesConfig{
 		Logger:        logger,
 		Objects:       cache.DefaultObjectsConfig(logger),
-		ObjectsList:   cache.DefaultObjectsListConfig(logger),
 		Names:         cache.DefaultObjectsNameConfig(logger),
 		Buckets:       cache.DefaultBucketConfig(logger),
 		BucketACLs:    cache.DefaultBucketACLCacheConfig(logger),
@@ -50,7 +47,6 @@ func DefaultCachesConfigs(logger *zap.Logger) *CachesConfig {
 func NewCache(cfg *CachesConfig) *Cache {
 	return &Cache{
 		logger:         cfg.Logger,
-		listsCache:     cache.NewObjectsListCache(cfg.ObjectsList),
 		objCache:       cache.New(cfg.Objects),
 		namesCache:     cache.NewObjectsNameCache(cfg.Names),
 		bucketCache:    cache.NewBucketCache(cfg.Buckets),
@@ -114,11 +110,9 @@ func (c *Cache) PutObjectByName(owner user.ID, cnrID cid.ID, objName string, inf
 	}
 }
 
-// DeleteObjectName drops everything cached under the object name: the current version lookup
-// and listings containing the object.
+// DeleteObjectName drops the cached current version lookup for the object name.
 func (c *Cache) DeleteObjectName(cnrID cid.ID, objName string) {
 	c.namesCache.Delete(objectNameCacheKey(cnrID, objName))
-	c.listsCache.CleanCacheEntriesContainingObject(objName, cnrID)
 }
 
 func (c *Cache) DeleteObject(addr oid.Address) {
@@ -141,24 +135,6 @@ func (c *Cache) PutObject(owner user.ID, extObjInfo *data.ExtendedObjectInfo) {
 	}
 
 	if err := c.accessCache.Put(owner, extObjInfo.ObjectInfo.Address().EncodeToString()); err != nil {
-		c.logger.Warn("couldn't cache access control operation", zap.Error(err))
-	}
-}
-
-func (c *Cache) GetList(owner user.ID, key cache.ObjectsListKey) []*data.NodeVersion {
-	if !c.accessCache.Get(owner, key.String()) {
-		return nil
-	}
-
-	return c.listsCache.GetVersions(key)
-}
-
-func (c *Cache) PutList(owner user.ID, key cache.ObjectsListKey, list []*data.NodeVersion) {
-	if err := c.listsCache.PutVersions(key, list); err != nil {
-		c.logger.Warn("couldn't cache list of objects", zap.Error(err))
-	}
-
-	if err := c.accessCache.Put(owner, key.String()); err != nil {
 		c.logger.Warn("couldn't cache access control operation", zap.Error(err))
 	}
 }
