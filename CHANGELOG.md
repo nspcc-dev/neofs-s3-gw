@@ -13,8 +13,13 @@ This document outlines major changes between releases.
 ### Updated
 
 ### Removed
+- Unused `cache.list` configuration section and the objects list cache behind it (#1442)
+- `cache.system` configuration section and the cache of object tags and lock info behind it (#1442)
+- `cache.objects` configuration section and the cache of object headers behind it (#1442)
+- `cache.accesscontrol` configuration section and the access control cache behind it (#1442)
 
 ### Upgrading from 0.49.0
+Remove the `cache.list`, `cache.system`, `cache.objects` and `cache.accesscontrol` sections (`S3_GW_CACHE_LIST_*`, `S3_GW_CACHE_SYSTEM_*`, `S3_GW_CACHE_OBJECTS_*` and `S3_GW_CACHE_ACCESSCONTROL_*` variables) from the configuration, they are not used.
 
 ## [0.49.0] - 2026-12-08
 

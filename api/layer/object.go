@@ -25,7 +25,6 @@ import (
 
 	"github.com/minio/sio"
 	"github.com/nspcc-dev/neofs-s3-gw/api"
-	"github.com/nspcc-dev/neofs-s3-gw/api/cache"
 	"github.com/nspcc-dev/neofs-s3-gw/api/data"
 	"github.com/nspcc-dev/neofs-s3-gw/api/s3errors"
 	"github.com/nspcc-dev/neofs-s3-gw/api/s3headers"
@@ -409,8 +408,6 @@ func (n *layer) PutObject(ctx context.Context, p *PutObjectParams) (*data.Extend
 		ObjectInfo:  objInfo,
 		NodeVersion: newVersion,
 	}
-
-	n.cache.PutObject(owner, extendedObjInfo)
 
 	wg.Wait()
 
@@ -1069,8 +1066,6 @@ func (n *layer) objectDelete(ctx context.Context, bktInfo *data.BucketInfo, idOb
 
 	n.prepareAuthParameters(ctx, &prm.PrmAuth, bktInfo.Owner)
 
-	n.cache.DeleteObject(oid.NewAddress(bktInfo.CID, idObj))
-
 	err := n.neoFS.DeleteObject(ctx, prm)
 
 	reqInfo := api.GetReqInfo(ctx)
@@ -1232,21 +1227,13 @@ func (n *layer) getLatestObjectsVersions(ctx context.Context, p allObjectParams)
 		return nil, "", nil
 	}
 
-	owner := n.Owner(ctx)
-	cacheKey := cache.CreateObjectsListCacheKey(p.Bucket.CID, p.Prefix, true)
-	nodeVersions := n.cache.GetList(owner, cacheKey)
-
-	var latestVersions []prefixSearchResult
-
-	if nodeVersions == nil {
-		latestVersions, next, err = n.searchLatestVersionsByPrefix(ctx, p)
-		if err != nil {
-			if errors.Is(err, ErrNodeNotFound) {
-				return nil, "", nil
-			}
-
-			return nil, "", err
+	latestVersions, next, err := n.searchLatestVersionsByPrefix(ctx, p)
+	if err != nil {
+		if errors.Is(err, ErrNodeNotFound) {
+			return nil, "", nil
 		}
+
+		return nil, "", err
 	}
 
 	if len(latestVersions) == 0 {
@@ -1258,7 +1245,7 @@ func (n *layer) getLatestObjectsVersions(ctx context.Context, p allObjectParams)
 	}
 
 	slices.SortFunc(latestVersions, sortFunc)
-	existed := make(map[string]struct{}, len(nodeVersions)) // to squash the same directories
+	existed := make(map[string]struct{}) // to squash the same directories
 
 	for _, ver := range latestVersions {
 		if shouldSkip(ver, p, existed) {
@@ -1316,7 +1303,7 @@ func (n *layer) getAllObjectsVersions(ctx context.Context, bkt *data.BucketInfo,
 
 			nv.IsUnversioned = !ver.IsVersioned
 
-			if oi = n.objectInfoFromObjectsCacheOrNeoFS(ctx, bkt, &nv, prefix, delimiter); oi == nil {
+			if oi = n.objectInfoFromNeoFS(ctx, bkt, &nv, prefix, delimiter); oi == nil {
 				continue
 			}
 		}
@@ -1391,14 +1378,9 @@ func triageExtendedObjects(allObjects []*data.ExtendedObjectInfo) (prefixes []st
 	return
 }
 
-func (n *layer) objectInfoFromObjectsCacheOrNeoFS(ctx context.Context, bktInfo *data.BucketInfo, node *data.NodeVersion, prefix, delimiter string) (oi *data.ObjectInfo) {
+func (n *layer) objectInfoFromNeoFS(ctx context.Context, bktInfo *data.BucketInfo, node *data.NodeVersion, prefix, delimiter string) (oi *data.ObjectInfo) {
 	if oiDir := tryDirectory(bktInfo, node, prefix, delimiter); oiDir != nil {
 		return oiDir
-	}
-
-	owner := n.Owner(ctx)
-	if extInfo := n.cache.GetObject(owner, oid.NewAddress(bktInfo.CID, node.OID)); extInfo != nil {
-		return extInfo.ObjectInfo
 	}
 
 	meta, err := n.objectHead(ctx, bktInfo, node.OID)
@@ -1412,7 +1394,6 @@ func (n *layer) objectInfoFromObjectsCacheOrNeoFS(ctx context.Context, bktInfo *
 		n.log.Warn("could not unpack object meta", zap.Error(err))
 		return nil
 	}
-	n.cache.PutObject(owner, &data.ExtendedObjectInfo{ObjectInfo: oi, NodeVersion: node})
 
 	return oi
 }
@@ -1514,8 +1495,6 @@ func (n *layer) DeleteObjectMetaFiles(ctx context.Context, p *ObjectVersion) err
 			n.log.Warn("couldn't delete meta object", zap.Stringer("oid", res[i].ID), zap.Stringer("cid", p.BktInfo.CID), zap.Error(err))
 		}
 	}
-
-	n.cache.DeleteTagging(objectTaggingCacheKey(p))
 
 	return nil
 }

@@ -57,6 +57,7 @@ func TestNamesCacheEnabled(t *testing.T) {
 
 		c.PutObjectByName(owner, cnrID, "obj", info)
 		require.Equal(t, info, c.GetObjectByName(owner, cnrID, "obj"))
+		require.Nil(t, c.GetObjectByName(usertest.ID(), cnrID, "obj"))
 
 		c.DeleteObjectName(cnrID, "obj")
 		require.Nil(t, c.GetObjectByName(owner, cnrID, "obj"))

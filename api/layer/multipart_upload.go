@@ -1479,8 +1479,6 @@ func (n *layer) CompleteMultipartUpload(ctx context.Context, p *CompleteMultipar
 		NodeVersion: newVersion,
 	}
 
-	n.cache.PutObject(p.Info.Bkt.Owner, extObjInfo)
-
 	wg.Wait()
 
 	return uploadData, extObjInfo, n.DeleteMultipartUpload(ctx, p.Info.Bkt, multipartInfo.ID)
