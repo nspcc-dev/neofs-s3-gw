@@ -17,7 +17,7 @@ require (
 	github.com/nats-io/nats.go v1.56.0
 	github.com/nspcc-dev/neo-go v0.124.0
 	github.com/nspcc-dev/neofs-contract v0.29.0
-	github.com/nspcc-dev/neofs-sdk-go v1.0.0-rc.25.0.20261204074533-679f5e5055d3
+	github.com/nspcc-dev/neofs-sdk-go v1.0.0-rc.25.0.20261216210358-ed6fff09d76c
 	github.com/prometheus/client_golang v1.25.0
 	github.com/spf13/pflag v1.1.0
 	github.com/spf13/viper v1.21.0
@@ -44,7 +44,7 @@ require (
 	github.com/gorilla/websocket v1.5.3 // indirect
 	github.com/hashicorp/golang-lru/v2 v2.0.7 // indirect
 	github.com/holiman/uint256 v1.3.2 // indirect
-	github.com/klauspost/compress v1.20.1 // indirect
+	github.com/klauspost/compress v1.20.2 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.0 // indirect
 	github.com/labstack/gommon v0.5.0 // indirect
 	github.com/mattn/go-colorable v0.1.15 // indirect
