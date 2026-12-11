@@ -1,10 +1,12 @@
 package api
 
 import (
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -308,4 +310,41 @@ func TestRouterRequestTarget(t *testing.T) {
 			require.Equal(t, tc.object, h.object)
 		})
 	}
+}
+
+// readerFromRecorder is a response supporting [io.ReaderFrom].
+type readerFromRecorder struct {
+	*httptest.ResponseRecorder
+	src io.Reader
+}
+
+func (x *readerFromRecorder) ReadFrom(r io.Reader) (int64, error) {
+	x.src = r
+	return io.Copy(x.ResponseRecorder, r)
+}
+
+func TestLogResponseWriter_ReadFrom(t *testing.T) {
+	const payload = "Hello, world!"
+
+	t.Run("underlying ReaderFrom", func(t *testing.T) {
+		rec := &readerFromRecorder{ResponseRecorder: httptest.NewRecorder()}
+		w := &logResponseWriter{ResponseWriter: rec}
+		src := strings.NewReader(payload)
+
+		n, err := w.ReadFrom(src)
+		require.NoError(t, err)
+		require.EqualValues(t, len(payload), n)
+		require.Same(t, src, rec.src)
+		require.Equal(t, payload, rec.Body.String())
+	})
+
+	t.Run("no underlying ReaderFrom", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		w := &logResponseWriter{ResponseWriter: rec}
+
+		n, err := w.ReadFrom(strings.NewReader(payload))
+		require.NoError(t, err)
+		require.EqualValues(t, len(payload), n)
+		require.Equal(t, payload, rec.Body.String())
+	})
 }
