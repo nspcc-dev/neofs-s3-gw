@@ -103,7 +103,6 @@ func (n *layer) PutObjectTagging(ctx context.Context, p *PutObjectTaggingParams)
 		}
 	}
 
-	n.cache.PutTagging(n.Owner(ctx), objectTaggingCacheKey(p.ObjectVersion), p.TagSet)
 	n.cache.DeleteObjectName(p.ObjectVersion.BktInfo.CID, p.ObjectVersion.ObjectName)
 
 	return nil
@@ -112,12 +111,6 @@ func (n *layer) PutObjectTagging(ctx context.Context, p *PutObjectTaggingParams)
 func (n *layer) GetObjectTagging(ctx context.Context, p *GetObjectTaggingParams) (string, map[string]string, error) {
 	var err error
 	owner := n.Owner(ctx)
-
-	if len(p.ObjectVersion.VersionID) != 0 && p.ObjectVersion.VersionID != data.UnversionedObjectVersionID {
-		if tags := n.cache.GetTagging(owner, objectTaggingCacheKey(p.ObjectVersion)); tags != nil {
-			return p.ObjectVersion.VersionID, tags, nil
-		}
-	}
 
 	var (
 		filters             = make(object.SearchFilters, 0, 4)
@@ -312,7 +305,6 @@ func (n *layer) DeleteObjectTagging(ctx context.Context, p *ObjectVersion) error
 		// The tag object may be removed by a concurrent request.
 		if err = n.objectDelete(ctx, p.BktInfo, tagIDs[i]); err != nil && !errors.Is(err, apistatus.ErrObjectAlreadyRemoved) {
 			// The previous tag objects are removed already.
-			n.cache.DeleteTagging(objectTaggingCacheKey(p))
 			n.cache.DeleteObjectName(p.BktInfo.CID, p.ObjectName)
 
 			return fmt.Errorf("couldn't delete object: %w", err)
@@ -327,7 +319,6 @@ func (n *layer) DeleteObjectTagging(ctx context.Context, p *ObjectVersion) error
 		})
 	}
 
-	n.cache.DeleteTagging(objectTaggingCacheKey(p))
 	n.cache.DeleteObjectName(p.BktInfo.CID, p.ObjectName)
 
 	return nil
@@ -402,8 +393,4 @@ func (n *layer) DeleteBucketTagging(ctx context.Context, bktInfo *data.BucketInf
 	n.cacheBucketWithAttribute(bktInfo, attributeTags, "")
 
 	return nil
-}
-
-func objectTaggingCacheKey(p *ObjectVersion) string {
-	return ".tagset." + p.BktInfo.CID.EncodeToString() + "." + p.ObjectName + "." + p.VersionID
 }
