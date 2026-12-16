@@ -196,6 +196,15 @@ type PayloadReadCloser interface {
 	io.WriterTo
 }
 
+// WritePayload writes the rest of the payload to w via [io.ReaderFrom] if
+// possible. HTTP responses need this for vectored writes.
+func WritePayload(w io.Writer, payload PayloadReadCloser) (int64, error) {
+	if rf, ok := w.(io.ReaderFrom); ok {
+		return rf.ReadFrom(payload)
+	}
+	return payload.WriteTo(w)
+}
+
 // ObjectPart represents partially read NeoFS object.
 type ObjectPart struct {
 	// Object header with optional in-memory payload part.

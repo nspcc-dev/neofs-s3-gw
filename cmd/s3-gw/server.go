@@ -76,6 +76,8 @@ func newServer(ctx context.Context, serverInfo ServerInfo, logger *zap.Logger) *
 		ln = tls.NewListener(ln, &tls.Config{
 			GetCertificate: tlsProvider.GetCertificate,
 		})
+	} else {
+		ln = vectoredListener{ln}
 	}
 
 	return &server{

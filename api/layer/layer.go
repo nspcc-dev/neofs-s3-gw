@@ -555,7 +555,7 @@ func (n *layer) GetObject(ctx context.Context, p *GetObjectParams) error {
 		r := io.LimitReader(decReader, int64(decReader.DecryptedLength()))
 		written, err = io.Copy(p.Writer, r)
 	} else {
-		written, err = payload.WriteTo(p.Writer)
+		written, err = WritePayload(p.Writer, payload)
 	}
 
 	if err != nil {

@@ -7,6 +7,7 @@ This document outlines major changes between releases.
 ### Added
 
 ### Changed
+- Object payload is sent with vectored writes over plain HTTP (#1448)
 
 ### Fixed
 
