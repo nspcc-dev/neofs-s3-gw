@@ -340,7 +340,7 @@ func (h *handler) GetObjectHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err = payload.WriteTo(w); err != nil {
+	if _, err = layer.WritePayload(w, payload); err != nil {
 		h.logAndSendError(w, "could write object output", reqInfo, err)
 	}
 

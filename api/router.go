@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -134,6 +135,14 @@ func (lrw *logResponseWriter) WriteHeader(code int) {
 // header is not written yet.
 func (lrw *logResponseWriter) Status() int {
 	return lrw.sentCode
+}
+
+// ReadFrom passes r to the underlying [io.ReaderFrom] if there is one.
+func (lrw *logResponseWriter) ReadFrom(r io.Reader) (int64, error) {
+	if rf, ok := lrw.ResponseWriter.(io.ReaderFrom); ok {
+		return rf.ReadFrom(r)
+	}
+	return io.Copy(lrw.ResponseWriter, r)
 }
 
 func setRequestID(domains []string) mux.MiddlewareFunc {

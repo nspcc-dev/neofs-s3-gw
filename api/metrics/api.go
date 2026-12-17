@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"io"
 	"math"
 	"net/http"
 	"strings"
@@ -182,8 +183,28 @@ func (w *responseWrapper) Flush() {
 	}
 }
 
+// ReadFrom passes r to the underlying [io.ReaderFrom] if there is one.
+func (w *responseWrapper) ReadFrom(r io.Reader) (int64, error) {
+	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		return rf.ReadFrom(r)
+	}
+	return io.Copy(w.ResponseWriter, r)
+}
+
 func (w *writeCounter) Write(p []byte) (int, error) {
 	n, err := w.ResponseWriter.Write(p)
+	atomic.AddUint64(&w.countBytes, uint64(n))
+	return n, err
+}
+
+// ReadFrom is like [responseWrapper.ReadFrom], but also counts the bytes.
+func (w *writeCounter) ReadFrom(r io.Reader) (int64, error) {
+	rf, ok := w.ResponseWriter.(io.ReaderFrom)
+	if !ok {
+		// Write does the counting
+		return io.Copy(struct{ io.Writer }{w}, r)
+	}
+	n, err := rf.ReadFrom(r)
 	atomic.AddUint64(&w.countBytes, uint64(n))
 	return n, err
 }
