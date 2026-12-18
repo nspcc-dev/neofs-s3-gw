@@ -49,6 +49,12 @@ type TestNeoFS struct {
 	readCounter  atomic.Int64
 
 	searchRevisionMismatch int
+	maxObjectSize          int64
+}
+
+// SetMaxObjectSize overrides the default 64 MB object size limit.
+func (t *TestNeoFS) SetMaxObjectSize(size int64) {
+	t.maxObjectSize = size
 }
 
 func (t *TestNeoFS) SetSearchRevisionMismatch(n int) {
@@ -522,6 +528,10 @@ func (t *TestNeoFS) DeleteObject(ctx context.Context, prm PrmObjectDelete) error
 }
 
 func (t *TestNeoFS) MaxObjectSize() int64 {
+	if t.maxObjectSize > 0 {
+		return t.maxObjectSize
+	}
+
 	// 64 MB
 	return 67108864
 }

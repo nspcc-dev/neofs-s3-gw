@@ -122,6 +122,11 @@ func writeHeaders(h http.Header, requestHeader http.Header, info *data.ObjectInf
 		}
 	}
 
+	// Like AWS, ranges get no checksums: they cover the whole object.
+	if requestHeader.Get(api.AmzChecksumMode) == "ENABLED" && requestHeader.Get("Range") == "" {
+		writeChecksumHeaders(h, info.Headers)
+	}
+
 	for key, val := range info.Headers {
 		if layer.IsSystemHeader(key) {
 			continue

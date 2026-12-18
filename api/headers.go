@@ -51,6 +51,14 @@ const (
 	AmzObjectAttributes          = "X-Amz-Object-Attributes"
 	AmzMaxParts                  = "X-Amz-Max-Parts"
 	AmzPartNumberMarker          = "X-Amz-Part-Number-Marker"
+	AmzChecksumAlgorithm         = "X-Amz-Checksum-Algorithm"
+	AmzChecksumMode              = "X-Amz-Checksum-Mode"
+	AmzChecksumType              = "X-Amz-Checksum-Type"
+	AmzChecksumCRC32             = "X-Amz-Checksum-Crc32"
+	AmzChecksumCRC32C            = "X-Amz-Checksum-Crc32c"
+	AmzChecksumCRC64NVME         = "X-Amz-Checksum-Crc64nvme"
+	AmzChecksumSHA1              = "X-Amz-Checksum-Sha1"
+	AmzChecksumSHA256            = "X-Amz-Checksum-Sha256"
 
 	AmzServerSideEncryption                  = "X-Amz-Server-Side-Encryption"
 	AmzServerSideEncryptionAwsKmsKeyID       = "X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id"
@@ -104,8 +112,19 @@ var SystemMetadata = map[string]struct{}{
 	Expires:            {},
 	LastModified:       {},
 	ETag:               {},
+
+	AmzChecksumCRC32:     {},
+	AmzChecksumCRC32C:    {},
+	AmzChecksumCRC64NVME: {},
+	AmzChecksumSHA1:      {},
+	AmzChecksumSHA256:    {},
 }
 
 // StandardObjectHeaders are the request headers stored with an object besides
 // Content-Type and returned as they were on GetObject and HeadObject.
 var StandardObjectHeaders = []string{CacheControl, ContentDisposition, ContentEncoding, ContentLanguage, Expires}
+
+// ChecksumObjectHeaders are the x-amz-checksum-* request headers verified
+// against the body, stored with an object and returned on PutObject and, if
+// asked for with x-amz-checksum-mode, on GetObject and HeadObject.
+var ChecksumObjectHeaders = []string{AmzChecksumCRC32, AmzChecksumCRC32C, AmzChecksumCRC64NVME, AmzChecksumSHA1, AmzChecksumSHA256}

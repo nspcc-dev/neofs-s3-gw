@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"hash"
 	"io"
 	"net/http"
@@ -44,14 +45,7 @@ var (
 
 	// bodyChecksums are the headers carrying a checksum of the request body, in
 	// the order they are checked.
-	bodyChecksums = []string{
-		ContentMD5,
-		"X-Amz-Checksum-Crc32",
-		"X-Amz-Checksum-Crc32c",
-		"X-Amz-Checksum-Crc64nvme",
-		"X-Amz-Checksum-Sha1",
-		"X-Amz-Checksum-Sha256",
-	}
+	bodyChecksums = append([]string{ContentMD5}, ChecksumObjectHeaders...)
 )
 
 // countBody wraps request body to account bytes read from it.
@@ -110,19 +104,15 @@ func checkBody(r *http.Request, reqInfo *ReqInfo) error {
 			continue
 		}
 
-		var (
-			sum         = newBodyHash(name)
-			digest, err = base64.StdEncoding.DecodeString(values[0])
-		)
-
-		if len(values) > 1 || err != nil || len(digest) != sum.Size() {
+		sum, ok := newBodyChecksum(name, values[0])
+		if len(values) > 1 || !ok {
 			if name == ContentMD5 {
 				return s3errors.GetAPIError(s3errors.ErrInvalidDigest)
 			}
 			return s3errors.GetAPIError(s3errors.ErrInvalidRequest)
 		}
 
-		checksums = append(checksums, bodyChecksum{hash: sum, expected: digest})
+		checksums = append(checksums, sum)
 	}
 
 	if len(checksums) > 0 {
@@ -130,6 +120,45 @@ func checkBody(r *http.Request, reqInfo *ReqInfo) error {
 	}
 
 	return nil
+}
+
+// VerifyChecksums returns a reader of r that fails the last read with
+// ErrBadDigest if the data does not match the base64 checksums, keyed by
+// x-amz-checksum-* header name. A malformed checksum is ErrInvalidRequest.
+func VerifyChecksums(r io.Reader, checksums map[string]string) (io.Reader, error) {
+	var sums []bodyChecksum
+
+	for _, name := range ChecksumObjectHeaders {
+		value, ok := checksums[name]
+		if !ok {
+			continue
+		}
+
+		sum, ok := newBodyChecksum(name, value)
+		if !ok {
+			return nil, fmt.Errorf("invalid %s: %w", name, s3errors.GetAPIError(s3errors.ErrInvalidRequest))
+		}
+		sums = append(sums, sum)
+	}
+
+	if len(sums) == 0 {
+		return r, nil
+	}
+	return &checksumReader{ReadCloser: io.NopCloser(r), checksums: sums}, nil
+}
+
+// newBodyChecksum returns the check of a base64 bodyChecksums header value,
+// false if the value is malformed.
+func newBodyChecksum(name, value string) (bodyChecksum, bool) {
+	var (
+		sum         = newBodyHash(name)
+		digest, err = base64.StdEncoding.DecodeString(value)
+	)
+
+	if err != nil || len(digest) != sum.Size() {
+		return bodyChecksum{}, false
+	}
+	return bodyChecksum{hash: sum, expected: digest}, true
 }
 
 // newBodyHash returns the hash of a bodyChecksums header.
@@ -152,6 +181,24 @@ func (c *checksumReader) Read(p []byte) (int, error) {
 	}
 
 	return n, err
+}
+
+// BodyTrailer returns the checksum trailer of an aws-chunked body, see
+// [v4.NewChunkedReaderWithTrail]. Its value is set once the body is read and
+// verified. It returns nil for bodies without a trailer.
+func BodyTrailer(body io.Reader) http.Header {
+	for {
+		switch b := body.(type) {
+		case *bodyReader:
+			body = b.ReadCloser
+		case *checksumReader:
+			body = b.ReadCloser
+		case interface{ Trailer() http.Header }:
+			return b.Trailer()
+		default:
+			return nil
+		}
+	}
 }
 
 // readWholeBody reads the whole body before h: payload checks fail at the end
