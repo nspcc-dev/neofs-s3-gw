@@ -15,6 +15,7 @@ import (
 	"io"
 	"maps"
 	"mime"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -31,6 +32,7 @@ import (
 	"github.com/nspcc-dev/neofs-s3-gw/api/s3headers"
 	"github.com/nspcc-dev/neofs-sdk-go/client"
 	apistatus "github.com/nspcc-dev/neofs-sdk-go/client/status"
+	"github.com/nspcc-dev/neofs-sdk-go/container"
 	"github.com/nspcc-dev/neofs-sdk-go/object"
 	oid "github.com/nspcc-dev/neofs-sdk-go/object/id"
 	"github.com/nspcc-dev/neofs-sdk-go/version"
@@ -332,7 +334,16 @@ func (n *layer) PutObject(ctx context.Context, p *PutObjectParams) (*data.Extend
 		prm.Attributes[s3headers.AttributeEncryptionMeta] = packEncryptionMeta(encMeta)
 	}
 
-	id, hash, err := n.objectPutAndHash(ctx, prm, p.BktInfo)
+	var (
+		id   oid.ID
+		hash []byte
+	)
+
+	if hasChecksumTrailer(p.Trailer) && prm.Payload != nil {
+		id, hash, err = n.objectPutWithTrailer(ctx, prm, p.BktInfo, p.Trailer)
+	} else {
+		id, hash, err = n.objectPutAndHash(ctx, prm, p.BktInfo)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1102,6 +1113,204 @@ func (n *layer) objectPutAndHash(ctx context.Context, prm PrmObjectCreate, bktIn
 		return oid.ID{}, nil, err
 	}
 	return id, hash.Sum(nil), nil
+}
+
+// objectPutWithTrailer stores an object whose checksum comes in a trailer,
+// after the payload. Object attributes are sent ahead of the payload, so the
+// payload is read before they are: up to one object is buffered and stored as
+// a single object, a larger payload is stored as a split chain whose parent
+// header is formed after the payload is read. Returns object ID and payload
+// sha256 hash.
+func (n *layer) objectPutWithTrailer(ctx context.Context, prm PrmObjectCreate, bktInfo *data.BucketInfo, trailer http.Header) (oid.ID, []byte, error) {
+	var (
+		chunk        *[]byte
+		returnToPool bool
+	)
+
+	// Memory cost: the header with the checksum attributes is sent before
+	// the payload and the trailer comes after it, so the payload is buffered
+	// here: PayloadSize+1 bytes, or one max object size buffer for larger
+	// payloads. Without a trailer the payload is streamed if the internal
+	// slicer is off; if it is on, the slicer buffers it once more, so a
+	// trailer upload holds twice as much as one without a trailer.
+	if prm.PayloadSize < uint64(n.neoFS.MaxObjectSize()/2) {
+		// A byte more makes the read reach the end of the body, where the
+		// trailer is verified, without slicing.
+		c := make([]byte, prm.PayloadSize+1)
+		chunk = &c
+	} else {
+		chunk = n.buffers.Get().(*[]byte)
+		returnToPool = true
+	}
+
+	if returnToPool {
+		defer n.buffers.Put(chunk)
+	}
+
+	var (
+		cnr             *container.Container
+		firstID, prevID oid.ID
+		measured        []object.MeasuredObject
+		total           uint64
+		payloadHash     = sha256.New()
+	)
+
+	for {
+		var (
+			nBts    int
+			readErr error
+		)
+		for nBts < len(*chunk) && readErr == nil {
+			var k int
+			k, readErr = prm.Payload.Read((*chunk)[nBts:])
+			nBts += k
+		}
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return oid.ID{}, nil, fmt.Errorf("read payload chunk: %w", readErr)
+		}
+
+		if readErr != nil && len(measured) == 0 {
+			copyChecksumTrailer(prm.Attributes, trailer)
+			prm.Payload = bytes.NewReader((*chunk)[:nBts])
+			prm.PayloadSize = uint64(nBts)
+
+			return n.objectPutAndHash(ctx, prm, bktInfo)
+		}
+
+		if nBts > 0 {
+			if cnr == nil {
+				var err error
+				if cnr, err = n.neoFS.Container(ctx, bktInfo.CID); err != nil {
+					return oid.ID{}, nil, fmt.Errorf("get container by ID=%s: %w", bktInfo.CID, err)
+				}
+			}
+
+			child := PrmObjectCreate{
+				Container:         bktInfo.CID,
+				Creator:           prm.Creator,
+				CreationTime:      prm.CreationTime,
+				Payload:           bytes.NewReader((*chunk)[:nBts]),
+				PayloadSize:       uint64(nBts),
+				ContainerRevision: prm.ContainerRevision,
+				Multipart: &Multipart{
+					PayloadHash:     sha256.New(),
+					ContainerPolicy: cnr.PlacementPolicy(),
+				},
+			}
+			child.Multipart.PayloadHash.Write((*chunk)[:nBts])
+			payloadHash.Write((*chunk)[:nBts])
+
+			if !firstID.IsZero() {
+				child.Multipart.SplitFirstID = &firstID
+				child.Multipart.SplitPreviousID = &prevID
+			}
+
+			id, err := n.multipartObjectPut(ctx, child, bktInfo)
+			if err != nil {
+				n.dropBucketCacheOnRevisionMismatch(bktInfo, err)
+				return oid.ID{}, nil, fmt.Errorf("put payload chunk: %w", err)
+			}
+
+			if firstID.IsZero() {
+				firstID = id
+			}
+			prevID = id
+			total += uint64(nBts)
+
+			var mObj object.MeasuredObject
+			mObj.SetObjectID(id)
+			mObj.SetObjectSize(uint32(nBts))
+			measured = append(measured, mObj)
+		}
+
+		if readErr != nil {
+			break
+		}
+	}
+
+	copyChecksumTrailer(prm.Attributes, trailer)
+
+	header, err := n.prepareMultipartHeadObject(ctx, multipartHeadObjectParams{
+		PutObject: PutObjectParams{
+			BktInfo: bktInfo,
+			Object:  prm.Filepath,
+			Header:  prm.Attributes,
+			Size:    int64(total),
+		},
+		PayloadHash:   payloadHash,
+		PayloadLength: total,
+	})
+	if err != nil {
+		return oid.ID{}, nil, err
+	}
+
+	// The last element of the chain has no payload and carries the header.
+	last := PrmObjectCreate{
+		Container:         bktInfo.CID,
+		Creator:           prm.Creator,
+		CreationTime:      prm.CreationTime,
+		Payload:           bytes.NewReader(nil),
+		ContainerRevision: prm.ContainerRevision,
+		Multipart: &Multipart{
+			SplitFirstID:    &firstID,
+			SplitPreviousID: &prevID,
+			HeaderObject:    header,
+			PayloadHash:     sha256.New(),
+			ContainerPolicy: cnr.PlacementPolicy(),
+		},
+	}
+
+	lastID, err := n.multipartObjectPut(ctx, last, bktInfo)
+	if err != nil {
+		n.dropBucketCacheOnRevisionMismatch(bktInfo, err)
+		return oid.ID{}, nil, fmt.Errorf("put last chain element: %w", err)
+	}
+
+	var mObj object.MeasuredObject
+	mObj.SetObjectID(lastID)
+	measured = append(measured, mObj)
+
+	var link object.Link
+	link.SetObjects(measured)
+
+	linkPrm := PrmObjectCreate{
+		Container:         bktInfo.CID,
+		Creator:           prm.Creator,
+		CreationTime:      prm.CreationTime,
+		ContainerRevision: prm.ContainerRevision,
+		Multipart: &Multipart{
+			HeaderObject: header,
+			SplitFirstID: &firstID,
+			Link:         &link,
+		},
+	}
+
+	if _, err = n.multipartObjectPut(ctx, linkPrm, bktInfo); err != nil {
+		n.dropBucketCacheOnRevisionMismatch(bktInfo, err)
+		return oid.ID{}, nil, fmt.Errorf("put link object: %w", err)
+	}
+
+	return header.GetID(), payloadHash.Sum(nil), nil
+}
+
+// hasChecksumTrailer tells whether trailer declares a checksum.
+func hasChecksumTrailer(trailer http.Header) bool {
+	for _, name := range api.ChecksumObjectHeaders {
+		if _, ok := trailer[name]; ok {
+			return true
+		}
+	}
+
+	return false
+}
+
+// copyChecksumTrailer stores the verified checksums of trailer in attributes.
+func copyChecksumTrailer(attributes map[string]string, trailer http.Header) {
+	for _, name := range api.ChecksumObjectHeaders {
+		if value := trailer.Get(name); value != "" {
+			attributes[name] = value
+		}
+	}
 }
 
 // multipartObjectPut writes only Multipart hash collection.

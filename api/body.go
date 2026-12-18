@@ -44,14 +44,7 @@ var (
 
 	// bodyChecksums are the headers carrying a checksum of the request body, in
 	// the order they are checked.
-	bodyChecksums = []string{
-		ContentMD5,
-		"X-Amz-Checksum-Crc32",
-		"X-Amz-Checksum-Crc32c",
-		"X-Amz-Checksum-Crc64nvme",
-		"X-Amz-Checksum-Sha1",
-		"X-Amz-Checksum-Sha256",
-	}
+	bodyChecksums = append([]string{ContentMD5}, ChecksumObjectHeaders...)
 )
 
 // countBody wraps request body to account bytes read from it.
@@ -152,6 +145,24 @@ func (c *checksumReader) Read(p []byte) (int, error) {
 	}
 
 	return n, err
+}
+
+// BodyTrailer returns the checksum trailer of an aws-chunked body, see
+// [v4.NewChunkedReaderWithTrail]. Its value is set once the body is read and
+// verified. It returns nil for bodies without a trailer.
+func BodyTrailer(body io.Reader) http.Header {
+	for {
+		switch b := body.(type) {
+		case *bodyReader:
+			body = b.ReadCloser
+		case *checksumReader:
+			body = b.ReadCloser
+		case interface{ Trailer() http.Header }:
+			return b.Trailer()
+		default:
+			return nil
+		}
+	}
 }
 
 // readWholeBody reads the whole body before h: payload checks fail at the end

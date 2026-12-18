@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"net/http"
 )
 
 const (
@@ -89,6 +90,7 @@ func NewChunkedReaderWithTrail(r io.ReadCloser, amzTrailerHeader string) (io.Rea
 		nextState:         readChunkHeader,
 		checkSumAlgorithm: checksumAlgorithm.String(),
 		checkSumWriter:    checksumWriter(checksumAlgorithm),
+		trailer:           http.Header{http.CanonicalHeaderKey(amzTrailerHeader): nil},
 	}, nil
 }
 
@@ -115,6 +117,7 @@ func NewChunkedReaderWithSignedTrail(r io.ReadCloser, streamSigner *ChunkSigner,
 		nextState:         readChunkHeader,
 		checkSumAlgorithm: checksumAlgorithm.String(),
 		checkSumWriter:    checksumWriter(checksumAlgorithm),
+		trailer:           http.Header{http.CanonicalHeaderKey(amzTrailerHeader): nil},
 		signedTrailer:     true,
 	}, nil
 }
@@ -133,6 +136,16 @@ type chunkedReader struct {
 	checkSumWriter    hash.Hash
 	// signedTrailer means signed chunks followed by a signed checksum trailer.
 	signedTrailer bool
+	// trailer is the declared checksum trailer, its value is set once verified.
+	trailer http.Header
+}
+
+// Trailer returns the checksum trailer of the body. Like
+// [http.Request.Trailer], it initially has the declared header with no value,
+// the value is set once the body is read and the checksum is verified. It is
+// nil for bodies without a trailer.
+func (cr *chunkedReader) Trailer() http.Header {
+	return cr.trailer
 }
 
 // Close implements [io.ReadCloser].
@@ -282,10 +295,13 @@ func (cr *chunkedReader) Read(b []uint8) (n int, err error) {
 				if cr.err = cr.verifyTrailerSignature([]byte(trailer)); cr.err != nil {
 					return 0, cr.err
 				}
+				cr.trailer.Set(trailerName, string(extractedChecksum))
 				cr.err = readCRLF(cr.r)
 				cr.nextState = exit
 				continue
 			}
+
+			cr.trailer.Set(trailerName, string(extractedChecksum))
 
 			// Reading remaining CRLF.
 			for range 2 {

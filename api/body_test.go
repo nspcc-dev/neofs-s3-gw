@@ -403,3 +403,28 @@ func TestCheckBody(t *testing.T) {
 		require.ErrorIs(t, err, s3errors.GetAPIError(s3errors.ErrBadDigest))
 	})
 }
+
+func TestBodyTrailer(t *testing.T) {
+	const content = "content"
+
+	h := crc32.NewIEEE()
+	h.Write([]byte(content))
+	sum := base64.StdEncoding.EncodeToString(h.Sum(nil))
+
+	chunked, err := v4.NewChunkedReaderWithTrail(io.NopCloser(strings.NewReader(
+		"7\r\n"+content+"\r\n0\r\nx-amz-checksum-crc32:"+sum+"\r\n\r\n")), "x-amz-checksum-crc32")
+	require.NoError(t, err)
+
+	md5sum := md5.Sum([]byte(content))
+	body := &bodyReader{ReadCloser: &checksumReader{ReadCloser: chunked, checksums: []bodyChecksum{{hash: md5.New(), expected: md5sum[:]}}}, expected: -1}
+
+	trailer := BodyTrailer(body)
+	require.Equal(t, http.Header{"X-Amz-Checksum-Crc32": nil}, trailer)
+
+	data, err := io.ReadAll(body)
+	require.NoError(t, err)
+	require.Equal(t, content, string(data))
+	require.Equal(t, sum, trailer.Get("X-Amz-Checksum-Crc32"))
+
+	require.Nil(t, BodyTrailer(io.NopCloser(strings.NewReader(content))))
+}
