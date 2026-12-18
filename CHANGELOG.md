@@ -8,10 +8,12 @@ This document outlines major changes between releases.
 
 ### Changed
 - Object payload is sent with vectored writes over plain HTTP (#1448)
+- GW now supports EC part objects with fields instead of attributes (#1149)
 
 ### Fixed
 
 ### Updated
+- github.com/nspcc-dev/neofs-sdk-go v1.0.0-rc.25.0.20261204074533-679f5e5055d3 => v1.0.0-rc.25.0.20261217122824-4ae44c10eb76 (#1149)
 
 ### Removed
 

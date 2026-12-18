@@ -3,6 +3,7 @@ package ec
 import (
 	"crypto/sha256"
 	"fmt"
+	"math"
 	"strconv"
 
 	"github.com/klauspost/reedsolomon"
@@ -10,11 +11,6 @@ import (
 	neofscrypto "github.com/nspcc-dev/neofs-sdk-go/crypto"
 	"github.com/nspcc-dev/neofs-sdk-go/netmap"
 	"github.com/nspcc-dev/neofs-sdk-go/object"
-)
-
-const (
-	attributeRuleIdx = "__NEOFS__EC_RULE_IDX"
-	attributePartIdx = "__NEOFS__EC_PART_IDX"
 )
 
 // RuleStringer wraps [netmap.ECRule] to provide [fmt.Stringer].
@@ -58,6 +54,19 @@ func Encode(rule netmap.ECRule, data []byte) ([][]byte, error) {
 
 // FormObjectHeaderForECPart forms object for EC part produced from given parent object.
 func FormObjectHeaderForECPart(signer neofscrypto.Signer, parent object.Object, part []byte, ruleIdx, partIdx int) (object.Object, error) {
+	if ruleIdx < 0 {
+		return object.Object{}, fmt.Errorf("negative rule index %d", ruleIdx)
+	}
+	if int64(ruleIdx) > math.MaxUint32 {
+		return object.Object{}, fmt.Errorf("rule index %d overflows uint32", ruleIdx)
+	}
+	if partIdx < 0 {
+		return object.Object{}, fmt.Errorf("negative part index %d", partIdx)
+	}
+	if int64(partIdx) > math.MaxUint32 {
+		return object.Object{}, fmt.Errorf("part index %d overflows uint32", partIdx)
+	}
+
 	var obj object.Object
 	obj.SetVersion(parent.Version())
 	obj.SetContainerID(parent.GetContainerID())
@@ -66,8 +75,7 @@ func FormObjectHeaderForECPart(signer neofscrypto.Signer, parent object.Object, 
 	obj.SetType(object.TypeRegular)
 
 	obj.SetParent(&parent)
-	setIntAttribute(&obj, attributeRuleIdx, ruleIdx)
-	setIntAttribute(&obj, attributePartIdx, partIdx)
+	obj.SetECPartInfo(object.NewECPartInfo(uint32(ruleIdx), uint32(partIdx)))
 
 	obj.SetPayloadSize(uint64(len(part)))
 	obj.SetPayloadChecksum(checksum.NewSHA256(sha256.Sum256(part)))
@@ -77,21 +85,4 @@ func FormObjectHeaderForECPart(signer neofscrypto.Signer, parent object.Object, 
 	}
 
 	return obj, nil
-}
-
-func setIntAttribute(dst *object.Object, attr string, val int) {
-	setAttribute(dst, attr, strconv.Itoa(val))
-}
-
-func setAttribute(dst *object.Object, attr, val string) {
-	attrs := dst.Attributes()
-	for i := range attrs {
-		if attrs[i].Key() == attr {
-			attrs[i].SetValue(val)
-			dst.SetAttributes(attrs...)
-			return
-		}
-	}
-
-	dst.SetAttributes(append(attrs, object.NewAttribute(attr, val))...)
 }
