@@ -165,8 +165,8 @@ github.com/nspcc-dev/neo-go v0.124.0 h1:Ou8QuhM6lwt6GVZllJZlssovgtA5IdilowKejpXx
 github.com/nspcc-dev/neo-go v0.124.0/go.mod h1:NhIFXeT26BzIs1s5YSpzy3XyaPI00VDCOk0lbQzR7kE=
 github.com/nspcc-dev/neofs-contract v0.29.0 h1:X0jw60y2o1+3bSVZB7hoorUJ1SQz4Sh8JHRlNEhTXzw=
 github.com/nspcc-dev/neofs-contract v0.29.0/go.mod h1:yolNeVnmpZoCJsEMuRlmenpJHlzw1dQqGc3HuVIYNpg=
-github.com/nspcc-dev/neofs-sdk-go v1.0.0-rc.25.0.20261217122824-4ae44c10eb76 h1:Hcf+KBLO9U15kxSmYocaqQyTvYSmrgIFO8CnQhUQc6U=
-github.com/nspcc-dev/neofs-sdk-go v1.0.0-rc.25.0.20261217122824-4ae44c10eb76/go.mod h1:1ER23eBAP8LMppzy0nCPyUHVSM+l9lnI6vopkZ67URE=
+github.com/nspcc-dev/neofs-sdk-go v1.0.0-rc.25.0.20261225080929-b6c75996f521 h1:5Bhkp3wii38F2M+Czo7JzhHYqVJT8tWNbYZQdpSkx4s=
+github.com/nspcc-dev/neofs-sdk-go v1.0.0-rc.25.0.20261225080929-b6c75996f521/go.mod h1:1ER23eBAP8LMppzy0nCPyUHVSM+l9lnI6vopkZ67URE=
 github.com/nspcc-dev/rfc6979 v0.2.4 h1:NBgsdCjhLpEPJZqmC9rciMZDcSY297po2smeaRjw57k=
 github.com/nspcc-dev/rfc6979 v0.2.4/go.mod h1:86ylDw6Kss+P6v4QAJqo1Sp3mC0/Zr9G97xSjQ9TuFg=
 github.com/nxadm/tail v1.4.4 h1:DQuhQpB1tVlglWS2hLQ5OV6B5r8aGxSrPc5Qo6uTN78=
